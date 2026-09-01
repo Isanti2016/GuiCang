@@ -140,9 +140,14 @@ def main():
     denied = st == 403
     print(f"   member GET /users [{st}] {'403 已拒绝' if denied else '未拒绝!'}")
 
-    st, body = api("GET", "/users/testuser1", member_token)
+    st, body = api("GET", "/auth/me", member_token)
     own_ok = st == 200
-    print(f"   member GET /users/testuser1(自己) [{st}] {'OK' if own_ok else '异常'}")
+    print(f"   member GET /auth/me(自身) [{st}] {'OK' if own_ok else '异常'}")
+
+    # 注：/users/{name} 是类级别 ADMIN 拦截（设计如此），member 查自己走 /auth/me
+    st, body = api("GET", "/users/testuser1", member_token)
+    detail_denied = st == 403
+    print(f"   member GET /users/testuser1 [{'403 已拒绝' if detail_denied else str(st)}]（ADMIN 专属，设计如此）")
 
     st, body = api("POST", "/users", member_token,
                    {"username": "testuser2", "displayName": "x",
@@ -160,7 +165,7 @@ def main():
     print(f"   系统账号已删除: {'OK' if del_sys else '仍存在!'}")
 
     # 汇总
-    checks = [ok1, passwd_ok, db_ok, has_add, denied, own_ok, create_denied, del_ok, del_sys]
+    checks = [ok1, passwd_ok, db_ok, has_add, denied, own_ok, detail_denied, create_denied, del_ok, del_sys]
     passed = sum(1 for c in checks if c)
     print(f"\n===== 汇总: {passed}/{len(checks)} 通过 =====")
     if passed == len(checks):
