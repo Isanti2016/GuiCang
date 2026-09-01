@@ -2,7 +2,7 @@ package com.guicang.nas.infra.account;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.stereotype.Component;
+
 
 /**
  * 延迟供给实现（guicang-helper 未部署前的占位，全部返回 PENDING）。
@@ -10,7 +10,7 @@ import org.springframework.stereotype.Component;
  * <p>Step 2.1 部署 helper 后，以 {@code @Configuration + @Bean + @ConditionalOnMissingBean}
  * 方式替换为本实现（条件注解不能直接用在 @Component 上）。
  */
-@Component
+
 public class DeferredSystemAccountProvisioner implements SystemAccountProvisioner {
 
   private static final Logger log = LoggerFactory.getLogger(DeferredSystemAccountProvisioner.class);
