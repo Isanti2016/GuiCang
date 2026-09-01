@@ -63,13 +63,15 @@
 4. ✅ admin 系统账号已存在（uid 1002）并绑定归藏；personal/admin 目录已建（0750 admin:nasusers）
 5. ✅ 后端 systemd 化（guicang-backend.service，User=guicang-svc，helper 认证，Restart=always）＋前端 pnpm build → Nginx 托管 8090（80 保留给 Nextcloud，未迁 apache2）
 6. ✅ 部署后压测：静态 8318 req/s、API 直连 973 req/s、经 nginx 587 req/s，0 失败（PG 对比留作后续可选项）
+7. ✅ 修复账号供给器占位缺陷：实现 HelperSystemAccountProvisioner（sudo helper user-add/user-del/user-mod/passwd，密码 stdin），SystemAccountProvisionerConfig 按 verifier=helper 激活，Deferred 降级为 @ConditionalOnMissingBean 兜底 —— 权限矩阵 9/9 通过（建用户真实落地 /etc/passwd、member 越权 403、删除生效、/auth/me 自查询）
+8. ✅ upgrade.sh 适配 systemd + 回滚演练（升级 22s 通过；坏 jar 模拟失败后回滚恢复，sha 一致）；Tailscale 100.112.98.102:8090 验证可达（API+静态均 200）
 
 ## 运维命令（systemd + Nginx）
 - 后端：`systemctl status|restart|stop guicang-backend`；日志 `journalctl -u guicang-backend -f`（或 backend/data/logs/systemd.*.log）
 - 前端/反代：`systemctl restart nginx`；配置 /etc/nginx/conf.d/guicang.conf（监听 8090）
 - 访问：Web `http://192.168.31.12:8090/`（Tailscale 100.112.98.102:8090）；WebDAV `http://192.168.31.12:8090/dav/`（账号=系统账号+密码）；Samba 共享 nas-shared/nas-media/personal-admin
 - 后端数据目录 backend/data（SQLite）属 guicang-svc:nasops；**改后端代码后需重新 `mvn package` 并 `systemctl restart`**
-- 升级：先 `systemctl stop guicang-backend`，再跑 `scripts/upgrade.sh` 或手动替换 jar
+- 升级：直接跑 `sudo bash scripts/upgrade.sh`（备份数据+备份旧jar→编译→替换→systemctl restart→健康检查，失败自动回滚；已实机演练）
 
 ## 注意事项 / 已知坑
 - 后端 dev 库 backend/data（gitignore）；测试共享内存 SQLite；Flyway 锁定 9.22.3。
