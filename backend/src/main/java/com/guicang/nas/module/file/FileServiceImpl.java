@@ -571,7 +571,15 @@ public class FileServiceImpl implements FileService {
     if (depth > MEDIA_MAX_DEPTH || out.size() >= MEDIA_MAX_COUNT) {
       return;
     }
-    for (FileEntry entry : storageService.list(dir)) {
+    List<FileEntry> entries;
+    try {
+      entries = storageService.list(dir);
+    } catch (Exception e) {
+      // 单目录不可读/不存在不应让整调用挂掉（健壮性：如 wb 私有的 iphone_back）
+      log.warn("collectMedia: skip unreadable dir {} ({})", dir, e.getMessage());
+      return;
+    }
+    for (FileEntry entry : entries) {
       if (out.size() >= MEDIA_MAX_COUNT) {
         return;
       }
