@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Download, FullScreen } from "@element-plus/icons-vue";
+import {
+  Download,
+  FullScreen,
+  VideoPause,
+  VideoPlay,
+} from "@element-plus/icons-vue";
 import {
   batchDelete,
   fetchMedia,
@@ -147,6 +152,14 @@ const videoEl = ref<HTMLVideoElement | null>(null);
 const lightboxContainer = ref<HTMLElement | null>(null);
 const videoRate = ref(1);
 const VIDEO_RATES = [0.5, 1, 1.5, 2];
+/** 自绘播放器 UI 状态（无原生 controls，避免双控件叠层）。 */
+const videoPlaying = ref(false);
+/** 当前播放位置（秒）。 */
+const videoCur = ref(0);
+/** 视频总时长（秒，元数据就绪后更新）。 */
+const videoDur = ref(0);
+/** 进度条拖动中：暂停 timeupdate 回写，防止滑块跳动。 */
+const videoSeeking = ref(false);
 /** 媒体元数据（首次打开视频时探测，命中缓存秒返）。 */
 const mediaMeta = ref<MediaMetadata | null>(null);
 /** 切换灯箱项时计数器，避免慢请求回写覆盖新状态。 */
@@ -182,6 +195,43 @@ function cycleVideoRate(): void {
 function seekVideo(ds: number): void {
   if (!videoEl.value) return;
   videoEl.value.currentTime = Math.max(0, videoEl.value.currentTime + ds);
+}
+
+/** 同步播放器 UI：播放态 / 进度 / 总时长。 */
+function syncVideoUi(): void {
+  const v = videoEl.value;
+  if (!v) return;
+  videoPlaying.value = !v.paused && !v.ended;
+  if (!videoSeeking.value) {
+    videoCur.value = Number.isFinite(v.currentTime) ? v.currentTime : 0;
+  }
+  videoDur.value = Number.isFinite(v.duration) ? v.duration : 0;
+}
+
+/** 进度条拖动中（仅更新显示）。 */
+function onSeekInput(val: number | number[]): void {
+  const t = Array.isArray(val) ? val[0] : val;
+  videoSeeking.value = true;
+  videoCur.value = t;
+}
+
+/** 进度条松手（真正 seek）。 */
+function onSeekChange(val: number | number[]): void {
+  const t = Array.isArray(val) ? val[0] : val;
+  videoCur.value = t;
+  if (videoEl.value) videoEl.value.currentTime = t;
+  videoSeeking.value = false;
+}
+
+/** 秒数格式化为 h:mm:ss / mm:ss。 */
+function fmtTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return "00:00";
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = Math.floor(sec % 60);
+  const mm = String(m).padStart(2, "0");
+  const ss = String(s).padStart(2, "0");
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
 function toggleVideoPlay(): void {
@@ -341,17 +391,23 @@ function disposeVideo(): void {
   mediaMeta.value = null;
   transcodeJob.value = null;
   activePlayPath.value = null;
+  videoPlaying.value = false;
+  videoCur.value = 0;
+  videoDur.value = 0;
+  videoSeeking.value = false;
 }
 
-/** 全屏切换：容器元素 requestFullscreen，否则提示。 */
+/** 全屏切换：优先让视频元素进原生全屏，退化到弹框容器。 */
 function toggleFullscreen(): void {
   if (document.fullscreenElement) {
     void document.exitFullscreen().catch(() => {});
     return;
   }
-  const el = lightboxContainer.value;
+  const el = videoEl.value ?? lightboxContainer.value;
   if (el && el.requestFullscreen) {
-    void el.requestFullscreen().catch((e) => ElMessage.warning("全屏失败：" + (e?.message || "未知")));
+    void el
+      .requestFullscreen()
+      .catch((e) => ElMessage.warning("全屏失败：" + (e?.message || "未知")));
   } else {
     ElMessage.warning("当前浏览器不支持 Fullscreen API");
   }
@@ -396,11 +452,15 @@ const current = computed<FileEntry | null>(
 );
 const currentName = computed(() => current.value?.name ?? "");
 
-/** 灯箱项变更：视频即探测编码，其他清空。 */
+/** 灯箱项变更：视频即探测编码，其他清空；同时重置播放器状态。 */
 watch(current, (v) => {
   stopTranscodePolling();
   transcodeJob.value = null;
   activePlayPath.value = null;
+  videoSeeking.value = false;
+  videoCur.value = 0;
+  videoDur.value = 0;
+  videoPlaying.value = false;
   if (v?.kind === "video") void inspectMedia();
   else mediaMeta.value = null;
 });
@@ -565,103 +625,148 @@ onBeforeUnmount(() => {
       @close="disposeVideo"
     >
       <template #header>
-        <span class="gallery__lightbox-title">{{ currentName }}</span>
+        <div class="gallery__lightbox-head">
+          <span class="gallery__lightbox-title">{{ currentName }}</span>
+          <span class="gallery__lightbox-count">
+            {{ lightboxIndex + 1 }} / {{ lightboxList.length }}
+          </span>
+        </div>
       </template>
       <div ref="lightboxContainer" class="gallery__lightbox-body">
-        <div
-          v-if="current?.kind === 'video' && mediaMeta"
-          class="gallery__codec-hint"
-          :class="{ 'gallery__codec-hint--warn': mediaMeta.browserAudioSupported === false || mediaMeta.browserVideoSupported === false }"
-        >
-          <template v-if="mediaMeta.browserAudioSupported === false || mediaMeta.browserVideoSupported === false">
-            <strong>⚠️ 当前浏览器可能无法播放该视频</strong>
-            <div class="gallery__codec-hint-detail">
-              <span v-if="mediaMeta.browserAudioSupported === false">
-                音轨编码 <code>{{ mediaMeta.audioCodec }}</code>（如 AC-3/EAC3/DTS/TrueHD）Chrome/Edge 不解码，画面会有但无声音
-              </span>
-              <span v-if="mediaMeta.browserVideoSupported === false">
-                视频编码 <code>{{ mediaMeta.videoCodec }}</code> 浏览器不支持
-              </span>
-              <span> · 容器 {{ mediaMeta.container }} · {{ Math.floor(mediaMeta.durationSec / 60) }} 分 {{ Math.floor(mediaMeta.durationSec % 60) }} 秒</span>
-            </div>
-            <div class="gallery__codec-hint-tip">
-              可点击「转码兼容版」生成浏览器可播的副本（视频不重编码，仅音轨转 aac）
-            </div>
-            <div class="gallery__codec-hint-actions">
-              <el-button
-                size="small"
-                type="primary"
-                :loading="transcoding"
-                :disabled="transcodeJob?.status === 'DONE'"
-                @click="startCompatTranscode"
-              >
-                {{ transcodeJob?.status === 'DONE' ? '兼容版已生成' : transcodeJob?.status === 'FAILED' ? '重试转码' : '转码兼容版' }}
-              </el-button>
-              <el-progress
-                v-if="transcoding"
-                class="gallery__codec-hint-progress"
-                :percentage="transcodeJob?.progress ?? 0"
-                :stroke-width="6"
-              />
-            </div>
-          </template>
-          <template v-else>
-            编码：<code>{{ mediaMeta.videoCodec || '?' }}</code> + <code>{{ mediaMeta.audioCodec || '无音轨' }}</code> · 容器 {{ mediaMeta.container }}
-          </template>
-        </div>
-        <button
-          class="gallery__nav gallery__nav--prev"
-          aria-label="上一张"
-          @click="prev"
-        >
-          <el-icon><ArrowLeft /></el-icon>
-        </button>
-        <img
-          v-if="current?.kind === 'image'"
-          :src="current ? streamUrl(current.path) : ''"
-          :alt="currentName"
-          class="gallery__lightbox-media"
-        />
-        <video
-          v-else-if="current?.kind === 'video'"
-          :src="current ? streamUrl(activePlayPath ?? current.path) : ''"
-          controls
-          autoplay
-          ref="videoEl"
-          @error="onVideoError"
-          class="gallery__lightbox-media"
-        />
-        <div v-if="current?.kind === 'video'" class="gallery__video-tools">
-          <el-button size="small" @click="seekVideo(-10)">-10s</el-button>
-          <el-button size="small" @click="seekVideo(-5)">-5s</el-button>
-          <el-button size="small" @click="cycleVideoRate">{{ videoRate }}x</el-button>
-          <el-button size="small" @click="seekVideo(5)">+5s</el-button>
-          <el-button size="small" @click="seekVideo(10)">+10s</el-button>
-          <el-button
-            size="small"
-            type="primary"
-            :icon="Download"
-            @click="downloadCurrent"
+        <div class="gallery__stage">
+          <img
+            v-if="current?.kind === 'image'"
+            :src="current ? streamUrl(current.path) : ''"
+            :alt="currentName"
+            class="gallery__lightbox-media"
+          />
+          <video
+            v-else-if="current?.kind === 'video'"
+            :src="current ? streamUrl(activePlayPath ?? current.path) : ''"
+            autoplay
+            ref="videoEl"
+            @error="onVideoError"
+            @click="toggleVideoPlay"
+            @play="syncVideoUi"
+            @pause="syncVideoUi"
+            @ended="syncVideoUi"
+            @timeupdate="syncVideoUi"
+            @loadedmetadata="syncVideoUi"
+            class="gallery__lightbox-media"
+          />
+          <button
+            class="gallery__nav gallery__nav--prev"
+            aria-label="上一张"
+            @click="prev"
           >
-            下载
-          </el-button>
-          <el-button size="small" :icon="FullScreen" @click="toggleFullscreen">
-            全屏
-          </el-button>
+            <el-icon><ArrowLeft /></el-icon>
+          </button>
+          <button
+            class="gallery__nav gallery__nav--next"
+            aria-label="下一张"
+            @click="next"
+          >
+            <el-icon><ArrowRight /></el-icon>
+          </button>
         </div>
-        <button
-          class="gallery__nav gallery__nav--next"
-          aria-label="下一张"
-          @click="next"
+        <div
+          v-if="
+            current?.kind === 'video' &&
+            mediaMeta &&
+            (mediaMeta.browserAudioSupported === false ||
+              mediaMeta.browserVideoSupported === false)
+          "
+          class="gallery__codec-hint gallery__codec-hint--warn"
         >
-          <el-icon><ArrowRight /></el-icon>
-        </button>
-      </div>
-      <template #footer>
-        <div class="gallery__lightbox-footer">
-          <span>{{ lightboxIndex + 1 }} / {{ lightboxList.length }}</span>
+          <strong>⚠️ 当前浏览器可能无法播放该视频</strong>
+          <div class="gallery__codec-hint-detail">
+            <span v-if="mediaMeta.browserAudioSupported === false">
+              音轨编码 <code>{{ mediaMeta.audioCodec }}</code>（如
+              AC-3/EAC3/DTS/TrueHD）Chrome/Edge 不解码，画面会有但无声音
+            </span>
+            <span v-if="mediaMeta.browserVideoSupported === false">
+              视频编码 <code>{{ mediaMeta.videoCodec }}</code> 浏览器不支持
+            </span>
+            <span>
+              · 容器 {{ mediaMeta.container }} ·
+              {{ Math.floor(mediaMeta.durationSec / 60) }} 分
+              {{ Math.floor(mediaMeta.durationSec % 60) }} 秒
+            </span>
+          </div>
+          <div class="gallery__codec-hint-tip">
+            可点击「转码兼容版」生成浏览器可播的副本（视频不重编码，仅音轨转 aac）
+          </div>
+          <div class="gallery__codec-hint-actions">
+            <el-button
+              size="small"
+              type="primary"
+              :loading="transcoding"
+              :disabled="transcodeJob?.status === 'DONE'"
+              @click="startCompatTranscode"
+            >
+              {{
+                transcodeJob?.status === 'DONE'
+                  ? '兼容版已生成'
+                  : transcodeJob?.status === 'FAILED'
+                    ? '重试转码'
+                    : '转码兼容版'
+              }}
+            </el-button>
+            <el-progress
+              v-if="transcoding"
+              class="gallery__codec-hint-progress"
+              :percentage="transcodeJob?.progress ?? 0"
+              :stroke-width="6"
+            />
+          </div>
         </div>
-      </template>
+        <div v-if="current?.kind === 'video'" class="gallery__player">
+          <div class="gallery__player-row">
+            <el-button
+              size="small"
+              circle
+              :icon="videoPlaying ? VideoPause : VideoPlay"
+              aria-label="播放 / 暂停"
+              @click="toggleVideoPlay"
+            />
+            <span class="gallery__player-time">
+              {{ fmtTime(videoCur) }} / {{ fmtTime(videoDur) }}
+            </span>
+            <el-slider
+              class="gallery__player-progress"
+              :min="0"
+              :max="videoDur > 0 ? videoDur : 1"
+              :step="0.1"
+              :model-value="videoCur"
+              :show-tooltip="false"
+              :disabled="videoDur <= 0"
+              @input="onSeekInput"
+              @change="onSeekChange"
+            />
+          </div>
+          <div class="gallery__video-tools">
+            <el-button size="small" @click="seekVideo(-10)">-10s</el-button>
+            <el-button size="small" @click="seekVideo(-5)">-5s</el-button>
+            <el-button size="small" @click="cycleVideoRate">
+              {{ videoRate }}x
+            </el-button>
+            <el-button size="small" @click="seekVideo(5)">+5s</el-button>
+            <el-button size="small" @click="seekVideo(10)">+10s</el-button>
+            <span class="gallery__video-tools-divider" />
+            <el-button
+              size="small"
+              type="primary"
+              :icon="Download"
+              @click="downloadCurrent"
+            >
+              下载
+            </el-button>
+            <el-button size="small" :icon="FullScreen" @click="toggleFullscreen">
+              全屏
+            </el-button>
+          </div>
+        </div>
+      </div>
     </el-dialog>
 
     <el-dialog
@@ -903,40 +1008,120 @@ onBeforeUnmount(() => {
   display: block;
 }
 
+.gallery__lightbox-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
 .gallery__lightbox-title {
   color: #eaf6ff;
   font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gallery__lightbox-count {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: rgba(159, 198, 234, 0.7);
 }
 
 .gallery__lightbox-body {
   position: relative;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 14px;
   min-height: 60vh;
+  max-width: 100%;
+}
+
+/* 播放舞台：媒体 + 左右翻页按钮的定位基准 */
+.gallery__stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
 }
 
 .gallery__lightbox-media {
+  display: block;
   max-width: 100%;
-  max-height: 68vh;
+  max-height: min(68vh, calc(100vh - 340px));
   border-radius: 8px;
   box-shadow: 0 14px 50px rgba(2, 10, 26, 0.7);
+  background: #000;
+}
+
+/* 自绘控件后视频自身可点击播放/暂停 */
+video.gallery__lightbox-media {
+  cursor: pointer;
+}
+
+/* 原生全屏（针对 video 元素）：铺满视口 + 保持比例黑边 */
+.gallery__lightbox-media:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
+  object-fit: contain;
+  border-radius: 0;
+  box-shadow: none;
+  cursor: default;
 }
 
 .gallery__video-tools {
-  position: absolute;
-  bottom: 14px;
-  left: 50%;
-  transform: translateX(-50%);
   display: flex;
   align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
   gap: 6px;
-  z-index: 5;
   background: rgba(4, 14, 32, 0.72);
   border: 1px solid rgba(126, 210, 255, 0.22);
   border-radius: 10px;
   padding: 4px 8px;
   backdrop-filter: blur(6px);
+}
+
+.gallery__video-tools-divider {
+  width: 1px;
+  height: 18px;
+  background: rgba(126, 210, 255, 0.25);
+}
+
+/* 自绘播放器：进度条一行 + 按钮一行，全部位于视频下方，不遮挡画面 */
+.gallery__player {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gallery__player-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 4px;
+}
+
+.gallery__player-time {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: #bfe9ff;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.gallery__player-progress {
+  flex: 1;
+  min-width: 0;
+  margin: 0 8px;
 }
 
 .gallery__nav {
@@ -968,13 +1153,6 @@ onBeforeUnmount(() => {
 
 .gallery__nav--next {
   right: -22px;
-}
-
-.gallery__lightbox-footer {
-  display: flex;
-  justify-content: center;
-  color: rgba(159, 198, 234, 0.8);
-  font-size: 13px;
 }
 
 .gallery__panel :deep(.el-segmented) {
@@ -1014,19 +1192,45 @@ onBeforeUnmount(() => {
 
   .gallery__lightbox-body {
     min-height: 40vh;
+    gap: 10px;
+  }
+
+  .gallery__stage {
+    width: 100%;
+  }
+
+  .gallery__lightbox-media {
+    max-height: min(58vh, calc(100vh - 320px));
   }
 
   .gallery__nav--prev {
-    left: 4px;
+    left: 2px;
   }
 
   .gallery__nav--next {
-    right: 4px;
+    right: 2px;
+  }
+
+  .gallery__player-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .gallery__player-progress {
+    order: 3;
+    flex-basis: 100%;
+    margin: 0;
+  }
+
+  .gallery__video-tools-divider {
+    display: none;
   }
 }
 
 .gallery__codec-hint {
-  margin: 0 12px 12px;
+  margin: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 10px 14px;
   border-radius: 6px;
   background: rgba(99, 99, 99, 0.12);
