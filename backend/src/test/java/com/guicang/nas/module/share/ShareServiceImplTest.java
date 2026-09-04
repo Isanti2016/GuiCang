@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -16,6 +17,8 @@ import com.guicang.nas.common.BizException;
 import com.guicang.nas.common.security.AuthenticatedUser;
 import com.guicang.nas.infra.storage.FileEntry;
 import com.guicang.nas.infra.storage.StorageService;
+import com.guicang.nas.module.file.DirPerm;
+import com.guicang.nas.module.file.DirPermissionService;
 import com.guicang.nas.module.file.dto.FileStreamInfo;
 import com.guicang.nas.module.share.dto.ShareVO;
 import java.nio.file.Files;
@@ -29,20 +32,22 @@ import org.mockito.Mockito;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 
-/** 分享链接服务测试：创建/解析（过期/密码）/下载（文件与目录 zip）/撤销权限。 */
+/** 分享链接服务测试：创建/解析（过期/密码）/下载（文件与目录 zip）/撤销权限/越权创建拒绝。 */
 class ShareServiceImplTest {
 
   @TempDir Path dir;
 
   private ShareMapper mapper;
   private StorageService storageService;
+  private DirPermissionService dirPermissionService;
   private ShareServiceImpl service;
 
   @BeforeEach
   void setUp() {
     mapper = Mockito.mock(ShareMapper.class);
     storageService = Mockito.mock(StorageService.class);
-    service = new ShareServiceImpl(mapper, storageService);
+    dirPermissionService = Mockito.mock(DirPermissionService.class);
+    service = new ShareServiceImpl(mapper, storageService, dirPermissionService);
     SecurityContextHolder.getContext()
         .setAuthentication(
             new UsernamePasswordAuthenticationToken(
@@ -97,6 +102,28 @@ class ShareServiceImplTest {
     when(storageService.resolveFile("nope.txt"))
         .thenThrow(new BizException("文件不存在: nope.txt"));
     assertThrows(BizException.class, () -> service.create("nope.txt", null, null));
+  }
+
+  @Test
+  void createChecksReadPermission() throws Exception {
+    file("personal/alice/secret.txt", "x");
+    when(mapper.insert(any(Share.class))).thenReturn(1);
+
+    service.create("personal/alice/secret.txt", null, null);
+
+    verify(dirPermissionService)
+        .check("admin", List.of(), "personal/alice/secret.txt", DirPerm.READ);
+  }
+
+  @Test
+  void createRejectsWithoutReadPermission() throws Exception {
+    file("personal/alice/secret.txt", "x");
+    doThrow(new BizException("无权限执行该操作"))
+        .when(dirPermissionService)
+        .check("admin", List.of(), "personal/alice/secret.txt", DirPerm.READ);
+
+    assertThrows(BizException.class, () -> service.create("personal/alice/secret.txt", null, null));
+    verify(mapper, never()).insert(any(Share.class));
   }
 
   @Test

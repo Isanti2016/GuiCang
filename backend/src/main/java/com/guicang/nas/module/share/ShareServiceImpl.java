@@ -9,6 +9,8 @@ import com.guicang.nas.common.security.CurrentUserContext;
 import com.guicang.nas.infra.storage.FileEntry;
 import com.guicang.nas.infra.storage.FileTypeUtils;
 import com.guicang.nas.infra.storage.StorageService;
+import com.guicang.nas.module.file.DirPerm;
+import com.guicang.nas.module.file.DirPermissionService;
 import com.guicang.nas.module.file.dto.FileStreamInfo;
 import com.guicang.nas.module.share.dto.ShareVO;
 import java.io.IOException;
@@ -21,6 +23,9 @@ import java.util.List;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
 /** 分享链接服务实现：生成/管理/免登录下载。 */
@@ -29,10 +34,15 @@ public class ShareServiceImpl implements ShareService {
 
   private final ShareMapper shareMapper;
   private final StorageService storageService;
+  private final DirPermissionService dirPermissionService;
 
-  public ShareServiceImpl(ShareMapper shareMapper, StorageService storageService) {
+  public ShareServiceImpl(
+      ShareMapper shareMapper,
+      StorageService storageService,
+      DirPermissionService dirPermissionService) {
     this.shareMapper = shareMapper;
     this.storageService = storageService;
+    this.dirPermissionService = dirPermissionService;
   }
 
   @Override
@@ -43,6 +53,8 @@ public class ShareServiceImpl implements ShareService {
     if (!Files.exists(abs)) {
       throw new BizException("分享对象不存在: " + path);
     }
+    // 仅允许分享当前用户可读的路径，防越权生成他人私有文件的分享链接
+    dirPermissionService.check(user.username(), authorities(), path, DirPerm.READ);
     Share share = new Share();
     share.setToken(generateToken());
     share.setPath(path);
@@ -185,5 +197,16 @@ public class ShareServiceImpl implements ShareService {
   private AuthenticatedUser requireUser() {
     return CurrentUserContext.currentUser()
         .orElseThrow(() -> new BizException(ResultCodes.UNAUTHORIZED, "未登录或登录已过期"));
+  }
+
+  /** 当前登录用户的角色/权限码列表。 */
+  private List<String> authorities() {
+    Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+    if (authentication == null) {
+      return List.of();
+    }
+    return authentication.getAuthorities().stream()
+        .map(GrantedAuthority::getAuthority)
+        .toList();
   }
 }
