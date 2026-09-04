@@ -4,11 +4,18 @@ import com.guicang.nas.common.BizException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.FileSystem;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.GroupPrincipal;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.attribute.UserPrincipal;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,11 +28,18 @@ public class StorageServiceImpl implements StorageService {
 
   private static final Logger log = LoggerFactory.getLogger(StorageServiceImpl.class);
   private static final String TMP_DIR = ".guicang-tmp";
+  /** personal 根相对名。 */
+  private static final String PERSONAL_ROOT = "personal";
 
   private final Path storageRoot;
+  private final String nasGroup;
+  private GroupPrincipal nasGroupPrincipal;
 
-  public StorageServiceImpl(@Value("${guicang.storage.root}") String storageRoot) {
+  public StorageServiceImpl(
+      @Value("${guicang.storage.root}") String storageRoot,
+      @Value("${guicang.storage.nas-group:nasusers}") String nasGroup) {
     this.storageRoot = Path.of(storageRoot).toAbsolutePath().normalize();
+    this.nasGroup = nasGroup;
   }
 
   /**
@@ -65,6 +79,7 @@ public class StorageServiceImpl implements StorageService {
     }
     try {
       Files.createDirectories(target);
+      ensureGroupWritable(target);
     } catch (IOException e) {
       throw new BizException("创建目录失败: " + relativePath);
     }
@@ -87,6 +102,7 @@ public class StorageServiceImpl implements StorageService {
     }
     try {
       Files.move(source, target);
+      ensureGroupWritable(target);
     } catch (IOException e) {
       throw new BizException("重命名失败: " + relativePath);
     }
@@ -113,6 +129,7 @@ public class StorageServiceImpl implements StorageService {
     }
     try {
       Files.move(source, dest, StandardCopyOption.ATOMIC_MOVE);
+      ensureGroupWritable(dest);
     } catch (IOException e) {
       throw new BizException("移动失败: " + relativePath);
     }
@@ -146,6 +163,7 @@ public class StorageServiceImpl implements StorageService {
     }
     try {
       Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+      ensureGroupWritable(target);
     } catch (IOException e) {
       throw new BizException("移动失败: " + sourceRelativePath);
     }
@@ -208,6 +226,7 @@ public class StorageServiceImpl implements StorageService {
       try {
         copyStream(inputStream, tmp, size);
         Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE);
+        ensureGroupWritable(target);
       } finally {
         Files.deleteIfExists(tmp);
       }
@@ -235,6 +254,7 @@ public class StorageServiceImpl implements StorageService {
         Files.writeString(tmp, content);
         Files.move(
             tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        ensureGroupWritable(target);
       } finally {
         Files.deleteIfExists(tmp);
       }
@@ -373,5 +393,59 @@ public class StorageServiceImpl implements StorageService {
       case "md", "txt", "markdown" -> "note";
       default -> "other";
     };
+  }
+
+  /**
+   * 个人空间写入后权限收口：目标位于 {@code personal/} 下时，设置组写权限（文件 0664 / 目录
+   * 2770）并确保属组为 nas 组，保证 Samba/WebDAV 侧同一用户可读写（双向可用）。
+   *
+   * <p>仅当文件系统支持 POSIX 且 nas 组存在时生效；异常只告警不阻断业务（非 POSIX 或组缺失场景降级跳过）。
+   *
+   * @param target 已创建/移动完成的绝对路径
+   */
+  @Override
+  public void ensureGroupWritable(Path target) {
+    Path abs = target == null ? null : target.toAbsolutePath().normalize();
+    if (abs == null || !isUnderPersonal(abs)) {
+      return;
+    }
+    boolean isDir = Files.isDirectory(abs);
+    try {
+      Set<PosixFilePermission> perms =
+          isDir
+              ? PosixFilePermissions.fromString("rwxrwx---")
+              : PosixFilePermissions.fromString("rw-rw-r--");
+      Files.setPosixFilePermissions(abs, perms);
+      GroupPrincipal group = nasGroupPrincipal();
+      if (group != null) {
+        PosixFileAttributeView view = Files.getFileAttributeView(abs, PosixFileAttributeView.class);
+        if (view != null) {
+          view.setGroup(group);
+        }
+      }
+    } catch (IOException | UnsupportedOperationException e) {
+      log.warn("个人空间文件权限收口跳过（目标 {}，原因 {}）", abs, e.getMessage());
+    }
+  }
+
+  /** 目标绝对路径是否位于存储根 {@code personal/} 之下。 */
+  private boolean isUnderPersonal(Path abs) {
+    return abs.startsWith(storageRoot.resolve(PERSONAL_ROOT));
+  }
+
+  /** 解析并缓存 nas 组 principal；组不存在返回 null（降级跳过）。 */
+  private GroupPrincipal nasGroupPrincipal() {
+    if (nasGroupPrincipal != null || nasGroup == null || nasGroup.isBlank()) {
+      return nasGroupPrincipal;
+    }
+    try {
+      FileSystem fs = storageRoot.getFileSystem();
+      UserPrincipal principal =
+          fs.getUserPrincipalLookupService().lookupPrincipalByGroupName(nasGroup);
+      nasGroupPrincipal = (GroupPrincipal) principal;
+    } catch (IOException e) {
+      log.warn("nas 组 {} 不存在，个人空间属组收口降级跳过", nasGroup);
+    }
+    return nasGroupPrincipal;
   }
 }

@@ -56,4 +56,12 @@ public interface StorageService {
 
   /** 存储根绝对路径。 */
   Path root();
+
+  /**
+   * 个人空间写入后权限收口：当目标位于 {@code personal/} 下时，设置组写权限（文件 0664 / 目录
+   * 2770）并确保属组为 nas 组，保证 Samba/WebDAV 侧同一用户可读写（双向可用）。
+   *
+   * @param target 已创建/移动完成的绝对路径
+   */
+  void ensureGroupWritable(Path target);
 }

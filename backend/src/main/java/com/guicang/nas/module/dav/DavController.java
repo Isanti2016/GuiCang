@@ -201,6 +201,7 @@ public class DavController {
       in.transferTo(out);
     }
     Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+    storageService.ensureGroupWritable(target);
   }
 
   private void handleMkcol(String path, HttpServletResponse response) throws IOException {

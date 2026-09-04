@@ -6,7 +6,8 @@
 #   shared/              2775 root:nasusers  共享，组内可写（setgid 继承组）
 #   media/{photos,videos,music}/  2755 root:nasusers  媒体，读多写少
 #   backups/             0750 root:nasusers  备份，默认仅管理员
-#   personal/<user>/     0750 user:nasusers  个人，仅本人 + 管理员
+#   personal/<user>/     2770 user:nasusers  个人，仅本人 + 管理员（setgid 继承组 + 组写，
+#                                            保证 Web 与 Samba/WebDAV 双向可读写）
 #   private/             0700 app_data       保留现状，不纳入 Web 管理
 #
 # 安全（不影响现有数据与功能）：
@@ -85,6 +86,17 @@ setup_dir "media/videos"     2755 "root:$NASUSERS_GROUP"
 setup_dir "media/music"      2755 "root:$NASUSERS_GROUP"
 setup_dir "backups"          0750 "root:$NASUSERS_GROUP"
 setup_dir "personal"         0750 "root:$NASUSERS_GROUP"
+
+# personal/<user> 个人空间：2770 user:nasusers（setgid 继承组 + 组写，仅调顶层目录、不递归）
+# 保证 Web 上传/建目录后，Samba/WebDAV 侧同一用户仍可读写（双向打通）。
+if [ -d "$STORAGE_ROOT/personal" ]; then
+  for d in "$STORAGE_ROOT"/personal/*/; do
+    [ -d "$d" ] || continue
+    say "个人空间 $(basename "$d") 调整顶层权限 2770 ${NASUSERS_GROUP}（不递归）"
+    run chmod 2770 "$d"
+    run chgrp "$NASUSERS_GROUP" "$d"
+  done
+fi
 
 if [ "$MODE" = "dry-run" ]; then
   say "dry-run 完成，未做任何更改；确认后执行: sudo ./scripts/dir-permissions.sh --apply"
