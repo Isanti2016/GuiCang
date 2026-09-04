@@ -84,6 +84,13 @@ out="$(python3 "$conv_test" "$SCRIPT_DIR/guicang-pam-verify.py" 2>&1)"
 rm -f "$conv_test"
 check "回调正确回传密码(ECHO_OFF)/忽略提示(TEXT_INFO)" "$(printf '%s' "$out" | grep -c 'conv OK')" "1"
 
+echo "== 7. asuser 白名单与路径校验（无需真实 personal 数据） =="
+out="$(bash "$HELPER" asuser 2>&1)";              check "asuser 无参数返回 error"        "$(printf '%s' "$out" | grep -c '"ok":false')" "1"
+out="$(bash "$HELPER" asuser 'Bad Name!' -- list x 2>&1)"; check "asuser 非法用户名被拒"  "$(printf '%s' "$out" | grep -c '"ok":false')" "1"
+out="$(bash "$HELPER" asuser nobody -- nope x 2>&1)"; check "asuser 未知 fsop 被拒"      "$(printf '%s' "$out" | grep -c '"ok":false')" "1"
+out="$(bash "$HELPER" asuser root -- list ../etc 2>&1)"; check "asuser 路径 .. 逃逸被拒" "$(printf '%s' "$out" | grep -c '"ok":false')" "1"
+out="$(bash "$HELPER" asuser root -- read /etc/passwd 2>&1)"; check "asuser 绝对路径被拒"  "$(printf '%s' "$out" | grep -c '"ok":false')" "1"
+
 echo
 echo "结果: $PASS 通过, $FAIL 失败"
 [ "$FAIL" -eq 0 ] || exit 1

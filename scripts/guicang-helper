@@ -342,6 +342,177 @@ cmd_health() {
 }
 
 # ---------------------------------------------------------------------------
+# asuser：以目标用户身份对其 personal 空间执行白名单文件操作（系统级强隔离基础能力）
+#   asuser <username> -- <fsop> [args...]
+#
+#   fsop（均在 $STORAGE_ROOT/personal/<user> 下，rel 为相对路径）：
+#     list <rel>              # 每行输出 "dir|file\t<name>\t<size>\t<mtime>"
+#     stat <rel>              # 输出 "dir|file\t<size>\t<mtime>"
+#     read <rel> [off [len]]  # 原始字节到 stdout（off/len 支持流式 Range，0 基）
+#     write <rel>             # 从 stdin 读内容，同卷 tmp + mv 原子写
+#     mkdir <rel>             # 递归建目录
+#     rm <rel> [recursive]    # 删除文件/空目录；recursive=1 时递归删除
+#     mv <src> <dst>          # 移动/重命名（dst 为目录时移入并保持原名）
+#     du <rel>                # 输出该路径总字节数
+#
+# 安全：用户名白名单正则；rel 禁止绝对路径与 ..；实际操作经 setpriv 以该用户
+#   uid/gid（清空附加组 + 丢弃 capabilities）执行，杜绝以 root 身份触碰用户文件。
+# ---------------------------------------------------------------------------
+cmd_asuser() {
+  [ $# -ge 3 ] || fail "用法: asuser <username> -- <fsop> [args...]"
+  local user="$1"; shift
+  [ "$1" = "--" ] || fail "asuser 需要 -- 分隔符"
+  shift
+  local fsop="$1"; shift
+
+  verify_username "$user"
+  getent passwd "$user" >/dev/null 2>&1 || fail "系统账号不存在: $user"
+  local uid gid
+  uid="$(id -u "$user")"
+  gid="$(id -g "$user")"
+
+  case "$fsop" in
+    list|stat|read|write|mkdir|rm|mv|du) ;;
+    *) fail "asuser 不支持的 fsop: $fsop" ;;
+  esac
+  asuser_check_rel "$@"
+
+  local base="$STORAGE_ROOT/personal/$user"
+
+  run_as() {
+    setpriv --reuid="$uid" --regid="$gid" --clear-groups --inh-caps=-all -- "$@"
+  }
+
+  case "$fsop" in
+    list)  asuser_list  "$base" "$@" ;;
+    stat)  asuser_stat  "$base" "$@" ;;
+    read)  asuser_read  "$base" "$@" ;;
+    write) asuser_write "$base" "$@" ;;
+    mkdir) asuser_mkdir "$base" "$@" ;;
+    rm)    asuser_rm    "$base" "$@" ;;
+    mv)    asuser_mv    "$base" "$@" ;;
+    du)    asuser_du    "$base" "$@" ;;
+  esac
+}
+
+# 校验相对路径不逃逸 personal/<user>：非空、非绝对路径、无 .. 段
+asuser_check_rel() {
+  for rel in "$@"; do
+    [ -n "$rel" ] || fail "缺少相对路径"
+    case "$rel" in
+      /*|*..*) fail "非法路径: $rel" ;;
+    esac
+  done
+}
+
+asuser_abs() { printf '%s/%s' "$1" "${2#/}"; }
+
+asuser_list() {
+  local base="$1" rel="$2"
+  local dir
+  dir="$(asuser_abs "$base" "$rel")"
+  run_as bash -c '
+    d="$1"
+    [ -d "$d" ] || { echo "ERROR_DIR_MISSING" >&2; exit 2; }
+    for e in "$d"/* "$d"/.[!.]*; do
+      [ -e "$e" ] || continue
+      n="${e##*/}"
+      if [ -d "$e" ]; then printf "dir\t%s\t0\t%s\n" "$n" "$(stat -c %Y "$e")";
+      else printf "file\t%s\t%s\t%s\n" "$n" "$(stat -c %s "$e")" "$(stat -c %Y "$e")"; fi
+    done
+  ' _ "$dir"
+}
+
+asuser_stat() {
+  local base="$1" rel="$2"
+  local p
+  p="$(asuser_abs "$base" "$rel")"
+  run_as bash -c '
+    p="$1"
+    [ -e "$p" ] || { echo "ERROR_NOT_FOUND" >&2; exit 2; }
+    if [ -d "$p" ]; then printf "dir\t0\t%s\n" "$(stat -c %Y "$p")";
+    else printf "file\t%s\t%s\n" "$(stat -c %s "$p")" "$(stat -c %Y "$p")"; fi
+  ' _ "$p"
+}
+
+asuser_read() {
+  local base="$1" rel="$2" off="${3:-}" len="${4:-}"
+  local p
+  p="$(asuser_abs "$base" "$rel")"
+  run_as bash -c '
+    p="$1"; off="${2:-}"; len="${3:-}"
+    [ -f "$p" ] || { echo "ERROR_NOT_FOUND" >&2; exit 2; }
+    if [ -n "$off" ] && [ -n "$len" ]; then
+      tail -c +"$((off + 1))" "$p" | head -c "$len"
+    else
+      cat "$p"
+    fi
+  ' _ "$p" "$off" "$len"
+}
+
+asuser_write() {
+  local base="$1" rel="$2"
+  local p
+  p="$(asuser_abs "$base" "$rel")"
+  run_as bash -c '
+    p="$1"
+    d="$(dirname "$p")"
+    mkdir -p "$d" || exit 1
+    tmp="$(mktemp "$d/.asuser-XXXXXX")" || exit 1
+    cat > "$tmp" || { rm -f "$tmp"; exit 1; }
+    chmod 0664 "$tmp"
+    mv -f "$tmp" "$p" || { rm -f "$tmp"; exit 1; }
+  ' _ "$p"
+}
+
+asuser_mkdir() {
+  local base="$1" rel="$2"
+  local p
+  p="$(asuser_abs "$base" "$rel")"
+  run_as bash -c 'mkdir -p "$1"' _ "$p"
+}
+
+asuser_rm() {
+  local base="$1" rel="$2" recursive="${3:-}"
+  local p
+  p="$(asuser_abs "$base" "$rel")"
+  run_as bash -c '
+    p="$1"; recursive="$2"
+    [ -e "$p" ] || { echo "ERROR_NOT_FOUND" >&2; exit 2; }
+    if [ "$recursive" = "1" ]; then rm -rf -- "$p"
+    elif [ -d "$p" ]; then rmdir "$p" 2>/dev/null || { echo "ERROR_NOT_EMPTY" >&2; exit 2; }
+    else rm -f -- "$p"; fi
+  ' _ "$p" "$recursive"
+}
+
+asuser_mv() {
+  local base="$1" src_rel="$2" dst_rel="$3"
+  local src dst
+  src="$(asuser_abs "$base" "$src_rel")"
+  dst="$(asuser_abs "$base" "$dst_rel")"
+  run_as bash -c '
+    src="$1"; dst="$2"
+    [ -e "$src" ] || { echo "ERROR_NOT_FOUND" >&2; exit 2; }
+    if [ -d "$dst" ]; then
+      dst="$dst/${src##*/}"
+    fi
+    mkdir -p "$(dirname "$dst")" || exit 1
+    mv -f -- "$src" "$dst" || exit 1
+  ' _ "$src" "$dst"
+}
+
+asuser_du() {
+  local base="$1" rel="$2"
+  local p
+  p="$(asuser_abs "$base" "$rel")"
+  run_as bash -c '
+    p="$1"
+    [ -e "$p" ] || { echo "ERROR_NOT_FOUND" >&2; exit 2; }
+    du -sb "$p" 2>/dev/null | cut -f1
+  ' _ "$p"
+}
+
+# ---------------------------------------------------------------------------
 # 入口
 # ---------------------------------------------------------------------------
 require_root
@@ -356,5 +527,6 @@ case "$1" in
   samba-sync) shift; cmd_samba_sync "$@" ;;
   metrics)    shift; cmd_metrics "$@" ;;
   health)     shift; cmd_health "$@" ;;
+  asuser)     shift; cmd_asuser "$@" ;;
   *) fail "未知子命令: $1" ;;
 esac
