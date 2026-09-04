@@ -24,6 +24,11 @@ export function listFiles(path: string): Promise<FileEntry[]> {
   return get<FileEntry[]>("/files/list", { path });
 }
 
+/** 我的空间相对路径（personal/&lt;当前登录用户名&gt;）。 */
+export function mySpace(): Promise<string> {
+  return get<string>("/files/my-space");
+}
+
 export function mkdir(path: string): Promise<void> {
   return post<void>("/files/mkdir", { path });
 }

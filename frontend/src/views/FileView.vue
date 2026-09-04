@@ -21,6 +21,7 @@ import {
   listFiles,
   mkdir,
   moveFile,
+  mySpace,
   readText,
   renameFile,
   searchContent,
@@ -101,8 +102,10 @@ const locations = [
   { name: "根目录", path: "" },
   { name: "共享", path: "shared" },
   { name: "媒体", path: "media" },
-  { name: "个人", path: "personal" },
 ];
+
+/** 我的空间目录缺失（老账号未初始化）标记，用于空态文案。 */
+const mySpaceMissing = ref(false);
 
 /** 记忆最近访问目录（最多 8 个，持久化到 localStorage）。 */
 function rememberDir(path: string): void {
@@ -120,8 +123,35 @@ async function navigate(path: string): Promise<void> {
   selected.value = new Set();
   searchResults.value = [];
   searchKeyword.value = "";
+  mySpaceMissing.value = false;
   rememberDir(path);
   await loadList();
+}
+
+/** 打开我的空间：直达 personal/<当前登录用户>；目录未初始化时展示空态提示。 */
+async function openMySpace(): Promise<void> {
+  let path: string;
+  try {
+    path = await mySpace();
+  } catch {
+    return; // 拦截器已提示获取失败
+  }
+  currentDir.value = path;
+  selected.value = new Set();
+  searchResults.value = [];
+  searchKeyword.value = "";
+  rememberDir(path);
+  loading.value = true;
+  try {
+    list.value = await listFiles(path);
+    mySpaceMissing.value = false;
+  } catch {
+    // 个人空间目录缺失（老账号未初始化）：拦截器已提示「目录不存在」，此处展示空态
+    list.value = [];
+    mySpaceMissing.value = true;
+  } finally {
+    loading.value = false;
+  }
 }
 
 /** 加载当前目录文件列表。 */
@@ -744,6 +774,14 @@ onMounted(() => {
           <el-icon color="#d4af37"><Star /></el-icon>
           <span>收藏</span>
         </div>
+        <div
+          class="file-manager__nav-item"
+          data-testid="my-space"
+          @click="openMySpace"
+        >
+          <el-icon color="#6ec8ff"><House /></el-icon>
+          <span>我的空间</span>
+        </div>
         <div class="file-manager__nav-title">位置</div>
         <div
           class="file-manager__nav-item"
@@ -959,7 +997,7 @@ onMounted(() => {
 
           <el-empty
             v-if="!loading && list.length === 0"
-            description="目录为空"
+            :description="mySpaceMissing ? '个人空间尚未初始化，请管理员创建或自行新建目录' : '目录为空'"
           />
         </div>
 
