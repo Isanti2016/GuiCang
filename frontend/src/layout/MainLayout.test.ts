@@ -62,7 +62,7 @@ describe("MainLayout 菜单权限", () => {
     expect(text).toContain("文件管理");
     expect(text).toContain("相册");
     expect(text).toContain("回收站");
-    expect(text).not.toContain("自动整理");
+    expect(text).toContain("自动整理"); // 功能已开放给普通用户（01de034）
     expect(text).not.toContain("操作记录");
     expect(text).not.toContain("用户管理");
   });
