@@ -6,8 +6,8 @@
 #   shared/              2775 root:nasusers  共享，组内可写（setgid 继承组）
 #   media/{photos,videos,music}/  2755 root:nasusers  媒体，读多写少
 #   backups/             0750 root:nasusers  备份，默认仅管理员
-#   personal/<user>/     2770 user:nasusers  个人，仅本人 + 管理员（setgid 继承组 + 组写，
-#                                            保证 Web 与 Samba/WebDAV 双向可读写）
+#   personal/<user>/     2770 user:nasusers  默认（阶段一，setgid 继承组 + 组写双向）
+#                        0700 user:user      目标态（阶段二，--personal-mode 0700）
 #   private/             0700 app_data       保留现状，不纳入 Web 管理
 #
 # 安全（不影响现有数据与功能）：
@@ -17,15 +17,33 @@
 #   3. 默认 --dry-run 预览，确认后 --apply；
 #   4. 不改动现有 Samba 配置（那是 samba-include.sh 的事）。
 #
-# 用法: sudo ./scripts/dir-permissions.sh [--dry-run|--apply]
+# 用法: sudo ./scripts/dir-permissions.sh [--dry-run|--apply] [--personal-mode 2770|0700]
+#   --personal-mode 2770（默认）：阶段一，personal/<user> 2770 user:nasusers（组写双向）
+#   --personal-mode 0700        ：阶段二目标态，personal/<user> 0700 user:user
+#                                 （需先跑 migrate-personal-ownership.sh + 后端 asuser 路由）
 # =============================================================================
 set -uo pipefail
 
 STORAGE_ROOT="${GUICANG_STORAGE_ROOT:-/home/wb/nas}"
 NASUSERS_GROUP="nasusers"
 MODE="dry-run"
-[ "${1:-}" = "--apply" ] && MODE="apply"
-[ "${1:-}" = "--dry-run" ] && MODE="dry-run"
+PERSONAL_MODE="2770"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --apply) MODE="apply" ;;
+    --dry-run) MODE="dry-run" ;;
+    --personal-mode)
+      [ $# -ge 2 ] || { echo "缺少 --personal-mode 参数" >&2; exit 1; }
+      PERSONAL_MODE="$2"
+      shift ;;
+    *) echo "未知参数: $1" >&2; exit 1 ;;
+  esac
+  shift
+done
+case "$PERSONAL_MODE" in
+  2770|0700) ;;
+  *) echo "--personal-mode 仅支持 2770|0700（当前: $PERSONAL_MODE）" >&2; exit 1 ;;
+esac
 
 SNAPSHOT_DIR="${GUICANG_SNAPSHOT_DIR:-/var/backups}"
 
@@ -87,19 +105,31 @@ setup_dir "media/music"      2755 "root:$NASUSERS_GROUP"
 setup_dir "backups"          0750 "root:$NASUSERS_GROUP"
 setup_dir "personal"         0750 "root:$NASUSERS_GROUP"
 
-# personal/<user> 个人空间：2770 user:nasusers（setgid 继承组 + 组写，仅调顶层目录、不递归）
-# 保证 Web 上传/建目录后，Samba/WebDAV 侧同一用户仍可读写（双向打通）。
+# personal/<user> 个人空间（仅调顶层目录、不递归）
 if [ -d "$STORAGE_ROOT/personal" ]; then
-  for d in "$STORAGE_ROOT"/personal/*/; do
-    [ -d "$d" ] || continue
-    say "个人空间 $(basename "$d") 调整顶层权限 2770 ${NASUSERS_GROUP}（不递归）"
-    run chmod 2770 "$d"
-    run chgrp "$NASUSERS_GROUP" "$d"
-  done
+  if [ "$PERSONAL_MODE" = "0700" ]; then
+    # 阶段二目标态：0700 user:user（系统级强隔离；先完成属主迁移 + 后端 asuser 路由）
+    for d in "$STORAGE_ROOT"/personal/*/; do
+      [ -d "$d" ] || continue
+      u="$(basename "$d")"
+      getent passwd "$u" >/dev/null 2>&1 || { say "跳过非用户目录 $u"; continue; }
+      say "个人空间 $u 收紧为 0700 $u:$u（不递归）"
+      run chmod 0700 "$d"
+      run chgrp "$u" "$d"
+    done
+  else
+    # 阶段一默认：2770 user:nasusers（setgid 继承组 + 组写），Web 与 Samba/WebDAV 双向可写
+    for d in "$STORAGE_ROOT"/personal/*/; do
+      [ -d "$d" ] || continue
+      say "个人空间 $(basename "$d") 调整顶层权限 2770 ${NASUSERS_GROUP}（不递归）"
+      run chmod 2770 "$d"
+      run chgrp "$NASUSERS_GROUP" "$d"
+    done
+  fi
 fi
 
 if [ "$MODE" = "dry-run" ]; then
-  say "dry-run 完成，未做任何更改；确认后执行: sudo ./scripts/dir-permissions.sh --apply"
+  say "dry-run 完成，未做任何更改；确认后执行: sudo ./scripts/dir-permissions.sh --apply [--personal-mode 0700]"
 else
-  say "应用完成（快照: $snapshot_file，回滚参考 find 快照逐条 chmod/chown）"
+  say "应用完成（personal-mode=$PERSONAL_MODE；快照: $snapshot_file，回滚参考 find 快照逐条 chmod/chown）"
 fi
