@@ -62,6 +62,16 @@ public class FileController {
   }
 
   /**
+   * 我的空间相对路径（personal/&lt;当前登录用户名&gt;）。
+   *
+   * @return 我的空间相对路径字符串
+   */
+  @GetMapping("/my-space")
+  public Result<String> mySpace() {
+    return Result.ok(fileService.mySpace());
+  }
+
+  /**
    * 递归收集图片/视频（相册数据源）。
    *
    * @param path 起始相对路径，空表示存储根

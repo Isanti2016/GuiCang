@@ -16,6 +16,13 @@ public interface FileService {
   /** 目录列表（需 READ 权限）。 */
   List<FileEntry> list(String path);
 
+  /**
+   * 我的空间相对路径（personal/&lt;当前登录用户名&gt;）。
+   *
+   * @return 我的空间相对路径字符串
+   */
+  String mySpace();
+
   /** 新建目录（需 WRITE 权限）。 */
   void mkdir(String path);
 

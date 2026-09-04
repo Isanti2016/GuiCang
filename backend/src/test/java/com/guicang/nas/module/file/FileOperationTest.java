@@ -63,6 +63,7 @@ class FileOperationTest {
   static void prepareRoot() throws Exception {
     Files.createDirectories(tempRoot.resolve("shared"));
     Files.createDirectories(tempRoot.resolve("personal/bob"));
+    Files.createDirectories(tempRoot.resolve("personal/carol"));
   }
 
   @BeforeEach
@@ -156,6 +157,51 @@ class FileOperationTest {
         .perform(get("/api/v1/files/list"))
         .andExpect(status().isUnauthorized())
         .andExpect(jsonPath("$.code").value(ResultCodes.UNAUTHORIZED));
+  }
+
+  @Test
+  void 我的空间返回个人目录() throws Exception {
+    mockMvc
+        .perform(get("/api/v1/files/my-space").header("Authorization", bearer(adminToken)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value(ResultCodes.SUCCESS))
+        .andExpect(jsonPath("$.data").value("personal/admin"));
+  }
+
+  @Test
+  void guest列出personal根只看到自己目录() throws Exception {
+    // personal 根含 bob + carol；guest(carol) 只可见本人目录，不泄露他人用户名
+    mockMvc
+        .perform(
+            get("/api/v1/files/list")
+                .header("Authorization", bearer(guestToken))
+                .param("path", "personal"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value(ResultCodes.SUCCESS))
+        .andExpect(jsonPath("$.data.length()").value(1))
+        .andExpect(jsonPath("$.data[0].name").value("carol"));
+  }
+
+  @Test
+  void admin列出personal根看到全部() throws Exception {
+    mockMvc
+        .perform(
+            get("/api/v1/files/list")
+                .header("Authorization", bearer(adminToken))
+                .param("path", "personal"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.length()").value(2));
+  }
+
+  @Test
+  void guest不能进入他人个人目录() throws Exception {
+    mockMvc
+        .perform(
+            get("/api/v1/files/list")
+                .header("Authorization", bearer(guestToken))
+                .param("path", "personal/bob"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value(ResultCodes.BIZ_ERROR));
   }
 
   private void insertUser(String username, Long roleId, int enabled) {

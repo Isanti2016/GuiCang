@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
  *
  * <ul>
  *   <li>admin：全路径 MANAGE；
+ *   <li>personal：所有登录用户 READ（仅用于定位本人空间；他人目录由 FileService.list 过滤）；
  *   <li>personal/&lt;本人&gt;：本人 WRITE；其他用户需附加授权；
  *   <li>shared：member WRITE / guest READ；
  *   <li>media：所有登录用户 READ；
@@ -78,6 +79,10 @@ public class DirPermissionServiceImpl implements DirPermissionService {
   }
 
   private DirPerm baseGrant(String username, List<String> authorities, String path) {
+    // personal 根：所有登录用户可读（仅用于定位自己的空间；他人目录由 FileService.list 过滤）
+    if (path.equals("personal")) {
+      return DirPerm.READ;
+    }
     if (path.equals("personal/" + username) || path.startsWith("personal/" + username + "/")) {
       return DirPerm.WRITE;
     }

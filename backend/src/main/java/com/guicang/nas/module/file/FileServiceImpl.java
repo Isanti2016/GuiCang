@@ -107,7 +107,35 @@ public class FileServiceImpl implements FileService {
   public List<FileEntry> list(String path) {
     AuthenticatedUser user = requireUser();
     dirPermissionService.check(user.username(), authorities(), path, DirPerm.READ);
-    return storageService.list(path);
+    List<FileEntry> entries = storageService.list(path);
+    // personal 根：非 admin 只可见本人目录，避免他人用户名泄露
+    if (!isAdmin(user) && "personal".equals(trimPath(path))) {
+      String username = user.username();
+      entries = entries.stream().filter(e -> username.equals(e.name())).toList();
+    }
+    return entries;
+  }
+
+  /**
+   * 我的空间相对路径。
+   *
+   * @return personal/&lt;当前登录用户名&gt;
+   */
+  @Override
+  public String mySpace() {
+    return "personal/" + requireUser().username();
+  }
+
+  /** 去首尾空白与斜杠（与 DirPermissionService 的规范化一致）。 */
+  private static String trimPath(String path) {
+    String trimmed = path == null ? "" : path.trim().replace('\\', '/');
+    while (trimmed.startsWith("/")) {
+      trimmed = trimmed.substring(1);
+    }
+    while (trimmed.endsWith("/")) {
+      trimmed = trimmed.substring(0, trimmed.length() - 1);
+    }
+    return trimmed;
   }
 
   /**
@@ -909,6 +937,7 @@ public class FileServiceImpl implements FileService {
         Files.createDirectories(targetAbs.getParent());
       }
       Files.move(tmp, targetAbs, StandardCopyOption.REPLACE_EXISTING);
+      storageService.ensureGroupWritable(targetAbs);
       deleteDir(chunkDir);
       FileEntry entry = findEntry(target);
       if (entry != null) {

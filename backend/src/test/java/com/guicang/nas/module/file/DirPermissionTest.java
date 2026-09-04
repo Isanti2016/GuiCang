@@ -60,6 +60,12 @@ class DirPermissionTest {
   }
 
   @Test
+  void member可读personal根() {
+    // personal 根对登录用户开放 READ，用于定位本人空间（他人目录由 FileService.list 过滤）
+    dirPermissionService.check("bob", List.of("ROLE_MEMBER"), "personal", DirPerm.READ);
+  }
+
+  @Test
   void member不能访问他人个人目录() {
     assertThatThrownBy(
             () ->
