@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.guicang.nas.common.BizException;
 import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -121,6 +122,32 @@ class StorageAsUserRoutingTest {
     assertThat(enabled.readText(p("restored.txt"), 1024)).isEqualTo("data");
     assertThat(Files.exists(tempRoot.resolve(".guicang-trash/t1"))).isFalse();
     enabled.delete(p("restored.txt"), false);
+  }
+
+  @Test
+  void 流式读取与物化() throws Exception {
+    enabled.upload(p("vid.mp4"), bytes("1234567890"), -1);
+    PersonalFileStat stat = enabled.personalStat(p("vid.mp4"));
+    assertThat(stat.dir()).isFalse();
+    assertThat(stat.size()).isEqualTo(10);
+    assertThat(stat.mtime()).isGreaterThan(0);
+
+    try (InputStream in = enabled.openPersonalRead(p("vid.mp4"))) {
+      assertThat(new String(in.readAllBytes(), StandardCharsets.UTF_8)).isEqualTo("1234567890");
+    }
+    Path temp = enabled.materializePersonal(p("vid.mp4"));
+    assertThat(temp.getFileName().toString()).endsWith(".mp4");
+    assertThat(Files.readString(temp)).isEqualTo("1234567890");
+    Files.deleteIfExists(temp);
+    enabled.delete(p("vid.mp4"), false);
+  }
+
+  @Test
+  void 覆盖写入put() throws Exception {
+    enabled.upload(p("over.txt"), bytes("AAA"), -1);
+    enabled.put(p("over.txt"), bytes("BBBB"), -1);
+    assertThat(enabled.readText(p("over.txt"), 1024)).isEqualTo("BBBB");
+    enabled.delete(p("over.txt"), false);
   }
 
   private static ByteArrayInputStream bytes(String s) {
