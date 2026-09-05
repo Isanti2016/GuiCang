@@ -8,6 +8,7 @@ import com.guicang.nas.common.security.AuthenticatedUser;
 import com.guicang.nas.common.security.CurrentUserContext;
 import com.guicang.nas.infra.storage.FileEntry;
 import com.guicang.nas.infra.storage.FileTypeUtils;
+import com.guicang.nas.infra.storage.PersonalFileStat;
 import com.guicang.nas.infra.storage.StorageService;
 import com.guicang.nas.infra.thumbnail.ThumbnailService;
 import com.guicang.nas.module.file.dto.ChunkStatus;
@@ -412,6 +413,16 @@ public class FileServiceImpl implements FileService {
   public FileStreamInfo stream(String path) {
     AuthenticatedUser user = requireUser();
     dirPermissionService.check(user.username(), authorities(), path, DirPerm.READ);
+    if (storageService.personalOwner(path) != null) {
+      PersonalFileStat stat = storageService.personalStat(path);
+      String name = path.contains("/") ? path.substring(path.lastIndexOf('/') + 1) : path;
+      return new FileStreamInfo(
+          null,
+          stat.size(),
+          FileTypeUtils.contentType(name),
+          name,
+          storageService.openPersonalRead(path));
+    }
     Path file = storageService.resolveFile(path);
     try {
       String name = file.getFileName().toString();
@@ -433,7 +444,10 @@ public class FileServiceImpl implements FileService {
     dirPermissionService.check(user.username(), authorities(), path, DirPerm.READ);
     MediaMetadataVO cached = mediaInspectService.readFromCache(path);
     if (cached != null) return cached;
-    Path file = storageService.resolveFile(path);
+    Path file =
+        storageService.personalOwner(path) != null
+            ? storageService.materializePersonal(path)
+            : storageService.resolveFile(path);
     MediaMetadataVO vo = mediaInspectService.probe(file);
     mediaInspectService.writeToCache(path, vo);
     return vo;
@@ -673,13 +687,25 @@ public class FileServiceImpl implements FileService {
   public FileStreamInfo thumbnail(String path) {
     AuthenticatedUser user = requireUser();
     dirPermissionService.check(user.username(), authorities(), path, DirPerm.READ);
-    Path source = storageService.resolveFile(path);
+    Path source;
+    String cacheKey;
+    if (storageService.personalOwner(path) != null) {
+      // 个人空间：物化到临时文件供缩略图消费；缓存键用源文件大小+mtime（跨调用稳定）
+      PersonalFileStat stat = storageService.personalStat(path);
+      source = storageService.materializePersonal(path);
+      cacheKey = path + "|" + stat.size() + "|" + stat.mtime();
+    } else {
+      source = storageService.resolveFile(path);
+      try {
+        cacheKey =
+            path + "|" + Files.size(source) + "|" + Files.getLastModifiedTime(source).toMillis();
+      } catch (IOException e) {
+        throw new BizException("读取缩略图失败: " + path);
+      }
+    }
     String name = source.getFileName().toString();
     String kind = FileTypeUtils.kind(name);
     try {
-      // 缓存键含大小与修改时间，文件变化自动重新生成
-      String cacheKey =
-          path + "|" + Files.size(source) + "|" + Files.getLastModifiedTime(source).toMillis();
       Path thumb;
       if ("image".equals(kind)) {
         thumb = thumbnailService.thumbnail(source, cacheKey);
@@ -754,7 +780,10 @@ public class FileServiceImpl implements FileService {
   }
 
   private String sha256File(String path) {
-    try (InputStream in = Files.newInputStream(storageService.resolveFile(path))) {
+    try (InputStream in =
+        storageService.personalOwner(path) != null
+            ? storageService.openPersonalRead(path)
+            : Files.newInputStream(storageService.resolveFile(path))) {
       MessageDigest md = MessageDigest.getInstance("SHA-256");
       byte[] buf = new byte[8192];
       int n;
@@ -932,12 +961,10 @@ public class FileServiceImpl implements FileService {
         }
       }
       checkQuota(user.username(), totalSize);
-      Path targetAbs = storageService.root().resolve(target);
-      if (targetAbs.getParent() != null) {
-        Files.createDirectories(targetAbs.getParent());
+      // 经 storageService.put 落盘：personal 目标走 asuser，否则 NIO（同卷 tmp + 原子改名）
+      try (InputStream merged = Files.newInputStream(tmp)) {
+        storageService.put(target, merged, totalSize);
       }
-      Files.move(tmp, targetAbs, StandardCopyOption.REPLACE_EXISTING);
-      storageService.ensureGroupWritable(targetAbs);
       deleteDir(chunkDir);
       FileEntry entry = findEntry(target);
       if (entry != null) {
@@ -1030,6 +1057,25 @@ public class FileServiceImpl implements FileService {
 
   private void addToZip(ZipOutputStream zos, String relPath, int depth) throws IOException {
     if (depth > ZIP_MAX_DEPTH) {
+      return;
+    }
+    if (storageService.personalOwner(relPath) != null) {
+      // 个人空间：目录经路由 list，文件经 asuser 流式读
+      PersonalFileStat stat = storageService.personalStat(relPath);
+      if (stat.dir()) {
+        for (FileEntry entry : storageService.list(relPath)) {
+          if (TRASH_DIR.equals(entry.name()) || entry.path().startsWith(TRASH_DIR + "/")) {
+            continue;
+          }
+          addToZip(zos, entry.path(), depth + 1);
+        }
+      } else {
+        zos.putNextEntry(new ZipEntry(relPath));
+        try (InputStream in = storageService.openPersonalRead(relPath)) {
+          in.transferTo(zos);
+        }
+        zos.closeEntry();
+      }
       return;
     }
     Path abs = storageService.resolveFile(relPath);

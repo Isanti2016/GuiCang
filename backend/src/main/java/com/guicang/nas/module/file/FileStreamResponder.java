@@ -38,12 +38,21 @@ public class FileStreamResponder {
    */
   public ResponseEntity<?> respond(
       FileStreamInfo info, HttpServletRequest request, String disposition) throws IOException {
-    FileSystemResource resource = new FileSystemResource(info.path());
     MediaType mediaType = MediaType.parseMediaType(info.contentType());
     String contentDisposition = disposition + "; filename*=UTF-8''" + encode(info.name());
 
     List<HttpRange> ranges = HttpRange.parseRanges(request.getHeader(HttpHeaders.RANGE));
     if (ranges.isEmpty()) {
+      if (info.input() != null) {
+        // 个人空间 asuser 流式读
+        return ResponseEntity.ok()
+            .contentType(mediaType)
+            .contentLength(info.size())
+            .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+            .header(HttpHeaders.CONTENT_DISPOSITION, contentDisposition)
+            .body(new InputStreamResource(info.input()));
+      }
+      FileSystemResource resource = new FileSystemResource(info.path());
       return ResponseEntity.ok()
           .contentType(mediaType)
           .contentLength(info.size())
@@ -56,7 +65,12 @@ public class FileStreamResponder {
     long start = range.getRangeStart(info.size());
     long end = range.getRangeEnd(info.size());
     long length = end - start + 1;
-    FileInputStream in = new FileInputStream(info.path().toFile());
+    InputStream in;
+    if (info.input() != null) {
+      in = info.input();
+    } else {
+      in = new FileInputStream(info.path().toFile());
+    }
     in.skipNBytes(start);
     return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
         .contentType(mediaType)
