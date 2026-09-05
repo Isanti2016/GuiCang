@@ -538,6 +538,79 @@ public class StorageServiceImpl implements StorageService {
     return slash < 0 ? p : p.substring(slash + 1);
   }
 
+  @Override
+  public String personalOwner(String relativePath) {
+    return ownerOf(relativePath);
+  }
+
+  @Override
+  public InputStream openPersonalRead(String relativePath) {
+    String owner = ownerOf(relativePath);
+    if (owner == null) {
+      throw new BizException("非个人空间路径: " + relativePath);
+    }
+    return asUserStorage.read(owner, ownerRel(relativePath, owner), -1, -1);
+  }
+
+  @Override
+  public PersonalFileStat personalStat(String relativePath) {
+    String owner = ownerOf(relativePath);
+    if (owner == null) {
+      throw new BizException("非个人空间路径: " + relativePath);
+    }
+    return asUserStorage.stat(owner, ownerRel(relativePath, owner));
+  }
+
+  @Override
+  public void put(String targetRelativePath, InputStream inputStream, long size) {
+    String owner = ownerOf(targetRelativePath);
+    if (owner != null) {
+      validateName(basename(targetRelativePath));
+      asUserStorage.write(owner, ownerRel(targetRelativePath, owner), inputStream, size, true);
+      return;
+    }
+    Path target = PathUtils.resolve(storageRoot, targetRelativePath);
+    PathUtils.checkRealPath(storageRoot, target);
+    validateName(target.getFileName().toString());
+    Path tmpDir = storageRoot.resolve(TMP_DIR);
+    try {
+      Files.createDirectories(tmpDir);
+      Path tmp = tmpDir.resolve(UUID.randomUUID() + ".part");
+      try {
+        copyStream(inputStream, tmp, size);
+        Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+      } finally {
+        Files.deleteIfExists(tmp);
+      }
+    } catch (IOException e) {
+      throw new BizException("写入失败: " + targetRelativePath);
+    }
+  }
+
+  @Override
+  public Path materializePersonal(String relativePath) {
+    String owner = ownerOf(relativePath);
+    if (owner == null) {
+      throw new BizException("非个人空间路径: " + relativePath);
+    }
+    String name = basename(relativePath);
+    int dot = name.lastIndexOf('.');
+    String ext = dot < 0 ? "" : name.substring(dot);
+    Path tmpDir = storageRoot.resolve(TMP_DIR);
+    Path temp;
+    try {
+      Files.createDirectories(tmpDir);
+      temp = tmpDir.resolve("personal-" + UUID.randomUUID() + ext);
+      try (InputStream in = asUserStorage.read(owner, ownerRel(relativePath, owner), -1, -1);
+          OutputStream out = Files.newOutputStream(temp)) {
+        in.transferTo(out);
+      }
+      return temp;
+    } catch (IOException e) {
+      throw new BizException("读取个人空间文件失败: " + relativePath);
+    }
+  }
+
   private FileEntry toEntry(Path path) {
     try {
       boolean isDir = Files.isDirectory(path);

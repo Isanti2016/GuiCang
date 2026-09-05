@@ -66,6 +66,23 @@ public class AsUserStorage {
   }
 
   /**
+   * 读取文件大小、修改时间与类型。
+   *
+   * @param username 目标用户
+   * @param rel 相对路径
+   * @return 类型/大小/修改时间（毫秒）
+   */
+  public PersonalFileStat stat(String username, String rel) {
+    ExecResult r = exec("stat", username, rel);
+    String[] parts = r.stdout().trim().split("\t");
+    if (parts.length < 3) {
+      throw new BizException("读取个人空间文件信息失败: " + rel);
+    }
+    boolean dir = "dir".equals(parts[0]);
+    return new PersonalFileStat(dir, parseLong(parts[1]), parseLong(parts[2]));
+  }
+
+  /**
    * 读取小文本文件（md/txt）。
    *
    * @param username 目标用户

@@ -64,4 +64,45 @@ public interface StorageService {
    * @param target 已创建/移动完成的绝对路径
    */
   void ensureGroupWritable(Path target);
+
+  /**
+   * 路径的 personal 属主（仅当 asuser 路由开启且路径位于 {@code personal/<owner>/} 时返回 owner）。
+   *
+   * @param relativePath 存储根下相对路径
+   * @return 属主用户名；不路由返回 null
+   */
+  String personalOwner(String relativePath);
+
+  /**
+   * 以属主身份流式读取 personal 文件（helper asuser read；返回进程 stdout 流，调用方负责关闭）。
+   *
+   * @param relativePath 文件相对路径（须为 personal 路径且开关开启）
+   * @return 文件内容流
+   */
+  InputStream openPersonalRead(String relativePath);
+
+  /**
+   * 以属主身份读取 personal 文件大小与修改时间。
+   *
+   * @param relativePath 文件相对路径（须为 personal 路径且开关开启）
+   * @return 大小与修改时间
+   */
+  PersonalFileStat personalStat(String relativePath);
+
+  /**
+   * 覆盖写入（WebDAV PUT 语义）：personal 路径走 asuser，否则 NIO（同卷 tmp + 原子改名）。
+   *
+   * @param targetRelativePath 目标文件相对路径（含文件名）
+   * @param inputStream 内容流
+   * @param size 内容字节数（&lt;0 不校验）
+   */
+  void put(String targetRelativePath, InputStream inputStream, long size);
+
+  /**
+   * 将 personal 文件物化到后端可读的临时文件（用于缩略图/ffprobe 等需本地 Path 的消费方）。
+   *
+   * @param relativePath 文件相对路径（须为 personal 路径且开关开启）
+   * @return 临时文件绝对路径（位于 {@code <root>/.guicang-tmp}）
+   */
+  Path materializePersonal(String relativePath);
 }
