@@ -25,7 +25,10 @@ class StoragePermsTest {
 
   @BeforeEach
   void setUp() throws Exception {
-    storageService = new StorageServiceImpl(tempRoot.toString(), "nasusers");
+    // asuser 路由开关关闭：本测试仅验证 NIO 路径的组写权限收口
+    storageService =
+        new StorageServiceImpl(
+            tempRoot.toString(), "nasusers", new AsUserStorage("", "", false), false);
     // 跳过不支持 POSIX 权限的文件系统（如部分 CI 环境）
     Assumptions.assumeTrue(
         Files.getFileStore(tempRoot).supportsFileAttributeView("posix"), "文件系统不支持 POSIX 权限，跳过");
