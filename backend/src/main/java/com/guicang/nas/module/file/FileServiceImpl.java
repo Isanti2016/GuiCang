@@ -444,13 +444,21 @@ public class FileServiceImpl implements FileService {
     dirPermissionService.check(user.username(), authorities(), path, DirPerm.READ);
     MediaMetadataVO cached = mediaInspectService.readFromCache(path);
     if (cached != null) return cached;
-    Path file =
-        storageService.personalOwner(path) != null
-            ? storageService.materializePersonal(path)
-            : storageService.resolveFile(path);
-    MediaMetadataVO vo = mediaInspectService.probe(file);
-    mediaInspectService.writeToCache(path, vo);
-    return vo;
+    boolean personal = storageService.personalOwner(path) != null;
+    Path file = personal ? storageService.materializePersonal(path) : storageService.resolveFile(path);
+    try {
+      MediaMetadataVO vo = mediaInspectService.probe(file);
+      mediaInspectService.writeToCache(path, vo);
+      return vo;
+    } finally {
+      if (personal) {
+        try {
+          Files.deleteIfExists(file);
+        } catch (IOException ignored) {
+          // 忽略临时文件清理失败
+        }
+      }
+    }
   }
 
   /**
@@ -687,9 +695,10 @@ public class FileServiceImpl implements FileService {
   public FileStreamInfo thumbnail(String path) {
     AuthenticatedUser user = requireUser();
     dirPermissionService.check(user.username(), authorities(), path, DirPerm.READ);
+    boolean personal = storageService.personalOwner(path) != null;
     Path source;
     String cacheKey;
-    if (storageService.personalOwner(path) != null) {
+    if (personal) {
       // 个人空间：物化到临时文件供缩略图消费；缓存键用源文件大小+mtime（跨调用稳定）
       PersonalFileStat stat = storageService.personalStat(path);
       source = storageService.materializePersonal(path);
@@ -717,6 +726,14 @@ public class FileServiceImpl implements FileService {
       return new FileStreamInfo(thumb, Files.size(thumb), "image/jpeg", "thumb.jpg");
     } catch (IOException e) {
       throw new BizException("读取缩略图失败: " + path);
+    } finally {
+      if (personal) {
+        try {
+          Files.deleteIfExists(source);
+        } catch (IOException ignored) {
+          // 忽略临时文件清理失败
+        }
+      }
     }
   }
 
