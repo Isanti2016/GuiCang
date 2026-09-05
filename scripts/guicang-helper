@@ -416,8 +416,8 @@ asuser_list() {
     for e in "$d"/* "$d"/.[!.]*; do
       [ -e "$e" ] || continue
       n="${e##*/}"
-      if [ -d "$e" ]; then printf "dir\t%s\t0\t%s\n" "$n" "$(stat -c %Y "$e")";
-      else printf "file\t%s\t%s\t%s\n" "$n" "$(stat -c %s "$e")" "$(stat -c %Y "$e")"; fi
+      if [ -d "$e" ]; then printf "dir\t%s\t0\t%s\n" "$n" "$(( $(stat -c %Y "$e") * 1000 ))";
+      else printf "file\t%s\t%s\t%s\n" "$n" "$(stat -c %s "$e")" "$(( $(stat -c %Y "$e") * 1000 ))"; fi
     done
   ' _ "$dir"
 }
@@ -429,8 +429,8 @@ asuser_stat() {
   run_as bash -c '
     p="$1"
     [ -e "$p" ] || { echo "ERROR_NOT_FOUND" >&2; exit 2; }
-    if [ -d "$p" ]; then printf "dir\t0\t%s\n" "$(stat -c %Y "$p")";
-    else printf "file\t%s\t%s\n" "$(stat -c %s "$p")" "$(stat -c %Y "$p")"; fi
+    if [ -d "$p" ]; then printf "dir\t0\t%s\n" "$(( $(stat -c %Y "$p") * 1000 ))";
+    else printf "file\t%s\t%s\n" "$(stat -c %s "$p")" "$(( $(stat -c %Y "$p") * 1000 ))"; fi
   ' _ "$p"
 }
 
