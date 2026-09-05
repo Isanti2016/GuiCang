@@ -367,9 +367,10 @@ cmd_asuser() {
 
   verify_username "$user"
   getent passwd "$user" >/dev/null 2>&1 || fail "系统账号不存在: $user"
-  local uid gid
+  local uid gid all_gids
   uid="$(id -u "$user")"
   gid="$(id -g "$user")"
+  all_gids="$(id -G "$user" | tr ' ' ',')"
 
   case "$fsop" in
     list|stat|read|write|mkdir|rm|mv|du) ;;
@@ -380,7 +381,9 @@ cmd_asuser() {
   local base="$STORAGE_ROOT/personal/$user"
 
   run_as() {
-    setpriv --reuid="$uid" --regid="$gid" --clear-groups --inh-caps=-all -- "$@"
+    # 以目标用户完整组集执行（含附加组，如 nasusers），保证可穿越 personal 父目录；
+    # 同时丢弃 capabilities，避免以 root 能力触碰用户文件
+    setpriv --reuid="$uid" --regid="$gid" --groups="$all_gids" --inh-caps=-all -- "$@"
   }
 
   case "$fsop" in
