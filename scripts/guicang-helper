@@ -395,10 +395,9 @@ cmd_asuser() {
   esac
 }
 
-# 校验相对路径不逃逸 personal/<user>：非空、非绝对路径、无 .. 段
+# 校验相对路径不逃逸 personal/<user>：非绝对路径、无 .. 段（空 rel 表示 personal/<user> 根自身）
 asuser_check_rel() {
   for rel in "$@"; do
-    [ -n "$rel" ] || fail "缺少相对路径"
     case "$rel" in
       /*|*..*) fail "非法路径: $rel" ;;
     esac
@@ -451,18 +450,21 @@ asuser_read() {
 }
 
 asuser_write() {
-  local base="$1" rel="$2"
+  local base="$1" rel="$2" overwrite="${3:-}"
   local p
   p="$(asuser_abs "$base" "$rel")"
   run_as bash -c '
-    p="$1"
+    p="$1"; overwrite="$2"
+    if [ "$overwrite" != "overwrite" ] && [ -e "$p" ]; then
+      echo "ERROR_EXISTS" >&2; exit 2
+    fi
     d="$(dirname "$p")"
     mkdir -p "$d" || exit 1
     tmp="$(mktemp "$d/.asuser-XXXXXX")" || exit 1
     cat > "$tmp" || { rm -f "$tmp"; exit 1; }
     chmod 0664 "$tmp"
     mv -f "$tmp" "$p" || { rm -f "$tmp"; exit 1; }
-  ' _ "$p"
+  ' _ "$p" "$overwrite"
 }
 
 asuser_mkdir() {
