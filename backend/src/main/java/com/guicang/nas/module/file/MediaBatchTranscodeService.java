@@ -1,12 +1,15 @@
 package com.guicang.nas.module.file;
 
+import com.guicang.nas.common.BizException;
 import com.guicang.nas.infra.storage.FileEntry;
 import com.guicang.nas.infra.storage.StorageService;
 import com.guicang.nas.module.file.dto.BatchItemVO;
 import com.guicang.nas.module.file.dto.BatchStatusVO;
 import com.guicang.nas.module.file.dto.MediaMetadataVO;
 import com.guicang.nas.module.file.dto.TranscodeStatusVO;
+import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -99,11 +102,16 @@ public class MediaBatchTranscodeService {
       if (rel.endsWith(COMPAT_SUFFIX)) {
         continue;
       }
-      // 已存在 compat 版本则跳过
-      if (Files.exists(storageService.resolveForWrite(MediaTranscodeService.compatName(rel)))) {
+      // 已存在 compat 版本则跳过（personal 走 asuser stat）
+      String outRel = MediaTranscodeService.compatName(rel);
+      if (compatExists(outRel)) {
         continue;
       }
-      MediaMetadataVO vo = inspectService.probe(storageService.resolveFile(rel));
+      // 探测编码（personal 先物化到临时文件）
+      MediaMetadataVO vo =
+          storageService.personalOwner(rel) != null
+              ? probeMaterialized(rel)
+              : inspectService.probe(storageService.resolveFile(rel));
       // 只转「视频流浏览器支持 + 仅音轨不支持」的（如 h264+eac3/ac3）。
       // 视频流本身不支持的（如 h265）转码需整段重编码成本极高，不入批量队列。
       boolean transcodeNeeded =
@@ -198,6 +206,33 @@ public class MediaBatchTranscodeService {
       return false;
     }
     return VIDEO_EXTS.contains(rel.substring(dot + 1).toLowerCase());
+  }
+
+  /** compat 文件是否存在（personal 走 asuser stat，否则 NIO）。 */
+  private boolean compatExists(String outRel) {
+    if (storageService.personalOwner(outRel) != null) {
+      try {
+        storageService.personalStat(outRel);
+        return true;
+      } catch (BizException e) {
+        return false;
+      }
+    }
+    return Files.exists(storageService.resolveForWrite(outRel));
+  }
+
+  /** 物化 personal 文件供 ffprobe 探测，探测后清理临时文件。 */
+  private MediaMetadataVO probeMaterialized(String rel) {
+    Path temp = storageService.materializePersonal(rel);
+    try {
+      return inspectService.probe(temp);
+    } finally {
+      try {
+        Files.deleteIfExists(temp);
+      } catch (IOException ignored) {
+        // 忽略清理失败
+      }
+    }
   }
 
   private BatchStatusVO toVO(BatchJob job) {

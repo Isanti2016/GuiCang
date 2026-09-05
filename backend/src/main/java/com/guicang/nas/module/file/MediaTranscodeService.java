@@ -1,14 +1,17 @@
 package com.guicang.nas.module.file;
 
+import com.guicang.nas.common.BizException;
 import com.guicang.nas.infra.storage.StorageService;
 import com.guicang.nas.module.file.dto.TranscodeStatusVO;
 import java.io.BufferedReader;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,8 +55,7 @@ public class MediaTranscodeService {
   /** 启动转码；若 compat 文件已存在或任务运行中则直接返回当前状态（幂等）。 */
   public TranscodeStatusVO start(String relativePath) {
     String outRel = compatName(relativePath);
-    Path outAbs = storageService.resolveForWrite(outRel);
-    if (Files.exists(outAbs)) {
+    if (compatExists(outRel)) {
       return new TranscodeStatusVO("DONE", 100, "兼容版已存在", outRel);
     }
     TranscodeTask existing = tasks.get(relativePath);
@@ -72,8 +74,7 @@ public class MediaTranscodeService {
   /** 查询转码状态（幂等；compat 已存在则直接 DONE）。 */
   public TranscodeStatusVO status(String relativePath) {
     String outRel = compatName(relativePath);
-    Path outAbs = storageService.resolveForWrite(outRel);
-    if (Files.exists(outAbs)) {
+    if (compatExists(outRel)) {
       return new TranscodeStatusVO("DONE", 100, "兼容版已存在", outRel);
     }
     TranscodeTask task = tasks.get(relativePath);
@@ -83,19 +84,39 @@ public class MediaTranscodeService {
     return toVO(task, outRel);
   }
 
+  /** compat 文件是否存在（personal 走 asuser stat，否则 NIO）。 */
+  private boolean compatExists(String outRel) {
+    if (storageService.personalOwner(outRel) != null) {
+      try {
+        storageService.personalStat(outRel);
+        return true;
+      } catch (BizException e) {
+        return false;
+      }
+    }
+    return Files.exists(storageService.resolveForWrite(outRel));
+  }
+
   private TranscodeStatusVO toVO(TranscodeTask task, String outRel) {
     return new TranscodeStatusVO(task.status, task.progress, task.message, outRel);
   }
 
   private void runTranscode(String relativePath, String outRel, TranscodeTask task) {
-    Path outAbs = null;
-    Path partAbs = null;
+    Path srcTemp = null;
+    Path outTemp = null;
     try {
-      Path src = storageService.resolveFile(relativePath);
-      outAbs = storageService.resolveForWrite(outRel);
-      // 先写 .part 临时文件，成功后原子改名，避免 status() 看到半成品误判 DONE
-      partAbs = storageService.resolveForWrite(outRel + ".part");
-      Files.deleteIfExists(partAbs);
+      boolean isPersonal = storageService.personalOwner(relativePath) != null;
+      Path src;
+      if (isPersonal) {
+        src = srcTemp = storageService.materializePersonal(relativePath);
+      } else {
+        src = storageService.resolveFile(relativePath);
+      }
+      // 输出先写后端可读的临时文件，成功后 personal 经 asuser 落盘、NIO 原子改名
+      Path tmpDir = storageService.root().resolve(".guicang-tmp");
+      Files.createDirectories(tmpDir);
+      outTemp = tmpDir.resolve("transcode-" + UUID.randomUUID() + ".mp4");
+      Files.deleteIfExists(outTemp);
       long durationMs = lookupDurationMs(relativePath);
 
       List<String> cmd =
@@ -121,7 +142,7 @@ public class MediaTranscodeService {
               "-progress",
               "pipe:1",
               "-nostats",
-              partAbs.toString());
+              outTemp.toString());
       ProcessBuilder pb = new ProcessBuilder(cmd);
       pb.redirectErrorStream(false);
       Process p = pb.start();
@@ -146,9 +167,17 @@ public class MediaTranscodeService {
       }
 
       int exit = p.waitFor();
-      if (exit == 0 && Files.exists(partAbs) && Files.size(partAbs) > 0) {
-        // 转码完成：原子改名（同卷 move），compat 文件才算真正可用
-        Files.move(partAbs, outAbs, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+      if (exit == 0 && Files.exists(outTemp) && Files.size(outTemp) > 0) {
+        // 转码完成：compat 文件才算真正可用
+        if (isPersonal) {
+          try (InputStream in = Files.newInputStream(outTemp)) {
+            storageService.put(outRel, in, -1);
+          }
+        } else {
+          Path outAbs = storageService.resolveForWrite(outRel);
+          Files.move(outTemp, outAbs, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+          outTemp = null;
+        }
         task.status = "DONE";
         task.progress = 100;
         log.info("转码完成: {} -> {}", relativePath, outRel);
@@ -156,17 +185,19 @@ public class MediaTranscodeService {
         task.status = "FAILED";
         task.message = "ffmpeg 退出码 " + exit;
         log.warn("转码失败: {} exit={}", relativePath, exit);
-        Files.deleteIfExists(partAbs);
       }
     } catch (Exception e) {
       task.status = "FAILED";
       task.message = e.getMessage();
       log.warn("转码异常: {}", relativePath, e);
-      if (partAbs != null) {
-        try {
-          Files.deleteIfExists(partAbs);
-        } catch (Exception ignored) {
-          // 忽略清理失败
+    } finally {
+      for (Path tmp : new Path[] {srcTemp, outTemp}) {
+        if (tmp != null) {
+          try {
+            Files.deleteIfExists(tmp);
+          } catch (Exception ignored) {
+            // 忽略清理失败
+          }
         }
       }
     }
