@@ -5,6 +5,7 @@ import com.guicang.nas.infra.account.PAMVerifier;
 import com.guicang.nas.infra.account.PAMVerifyResult;
 import com.guicang.nas.infra.storage.FileEntry;
 import com.guicang.nas.infra.storage.FileTypeUtils;
+import com.guicang.nas.infra.storage.PersonalFileStat;
 import com.guicang.nas.infra.storage.StorageService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -16,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -111,20 +113,21 @@ public class DavController {
   private void handlePropfind(String path, HttpServletRequest request, HttpServletResponse response)
       throws IOException {
     String depth = request.getHeader("Depth");
-    Path abs;
-    try {
-      abs = path.isBlank() ? storageService.root() : storageService.resolvePath(path);
-    } catch (BizException e) {
+    DavStat stat = resolveStat(path);
+    if (stat == null) {
       response.sendError(HttpServletResponse.SC_NOT_FOUND);
       return;
     }
     StringBuilder xml = new StringBuilder();
     xml.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
     xml.append("<D:multistatus xmlns:D=\"DAV:\">\n");
-    appendResource(xml, path, abs);
-    if ("1".equals(depth) && Files.isDirectory(abs)) {
+    appendResource(xml, path, stat);
+    if ("1".equals(depth) && stat.dir()) {
       for (FileEntry e : storageService.list(path)) {
-        appendResource(xml, e.path(), storageService.resolvePath(e.path()));
+        DavStat child = resolveStat(e.path());
+        if (child != null) {
+          appendResource(xml, e.path(), child);
+        }
       }
     }
     xml.append("</D:multistatus>");
@@ -133,8 +136,8 @@ public class DavController {
     response.getWriter().write(xml.toString());
   }
 
-  private void appendResource(StringBuilder xml, String path, Path abs) {
-    boolean dir = Files.isDirectory(abs);
+  private void appendResource(StringBuilder xml, String path, DavStat stat) {
+    boolean dir = stat.dir();
     String href = "/dav/" + (path.isEmpty() ? "" : path + (dir ? "/" : ""));
     xml.append("  <D:response>\n");
     xml.append("    <D:href>").append(escapeXml(href)).append("</D:href>\n");
@@ -144,15 +147,10 @@ public class DavController {
         .append(dir ? "<D:collection/>" : "")
         .append("</D:resourcetype>\n");
     if (!dir) {
-      try {
-        xml.append("        <D:getcontentlength>")
-            .append(Files.size(abs))
-            .append("</D:getcontentlength>\n");
-      } catch (IOException ignored) {
-      }
+      xml.append("        <D:getcontentlength>").append(stat.size()).append("</D:getcontentlength>\n");
     }
     xml.append("        <D:getlastmodified>")
-        .append(formatLastModified(abs))
+        .append(formatLastModified(stat.mtime()))
         .append("</D:getlastmodified>\n");
     xml.append("      </D:prop>\n");
     xml.append("      <D:status>HTTP/1.1 200 OK</D:status>\n");
@@ -160,37 +158,33 @@ public class DavController {
     xml.append("  </D:response>\n");
   }
 
-  private String formatLastModified(Path abs) {
-    try {
-      return ZonedDateTime.ofInstant(
-              Files.getLastModifiedTime(abs).toInstant(), ZoneId.of("GMT"))
-          .format(DateTimeFormatter.RFC_1123_DATE_TIME);
-    } catch (IOException e) {
-      return "Thu, 01 Jan 1970 00:00:00 GMT";
-    }
+  private String formatLastModified(long mtimeMillis) {
+    return ZonedDateTime.ofInstant(
+            Instant.ofEpochMilli(mtimeMillis), ZoneId.of("GMT"))
+        .format(DateTimeFormatter.RFC_1123_DATE_TIME);
   }
 
   private void handleGet(String path, HttpServletResponse response) throws IOException {
-    Path abs;
-    try {
-      abs = storageService.resolvePath(path);
-    } catch (BizException e) {
+    DavStat stat = resolveStat(path);
+    if (stat == null || stat.dir()) {
       response.sendError(HttpServletResponse.SC_NOT_FOUND);
       return;
     }
-    if (Files.isDirectory(abs)) {
-      response.sendError(HttpServletResponse.SC_NOT_FOUND);
-      return;
-    }
-    response.setContentType(FileTypeUtils.contentType(abs.getFileName().toString()));
-    response.setContentLengthLong(Files.size(abs));
-    try (InputStream in = Files.newInputStream(abs);
+    String name = path.contains("/") ? path.substring(path.lastIndexOf('/') + 1) : path;
+    response.setContentType(FileTypeUtils.contentType(name));
+    response.setContentLengthLong(stat.size());
+    try (InputStream in = openRead(path);
         OutputStream out = response.getOutputStream()) {
       in.transferTo(out);
     }
   }
 
   private void handlePut(String path, HttpServletRequest request) throws IOException {
+    if (storageService.personalOwner(path) != null) {
+      // 个人空间：经 asuser 以属主身份覆盖写入
+      storageService.put(path, request.getInputStream(), -1);
+      return;
+    }
     Path target = storageService.resolveForWrite(path);
     if (target.getParent() != null) {
       Files.createDirectories(target.getParent());
@@ -260,4 +254,47 @@ public class DavController {
   private String escapeXml(String s) {
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
   }
+
+  /** WebDAV 资源统一 stat（NIO 或 personal asuser）。不存在返回 null。 */
+  private DavStat resolveStat(String path) {
+    if (path.isBlank()) {
+      try {
+        Path abs = storageService.root();
+        return new DavStat(
+            Files.isDirectory(abs), Files.size(abs), Files.getLastModifiedTime(abs).toMillis());
+      } catch (IOException e) {
+        return null;
+      }
+    }
+    if (storageService.personalOwner(path) != null) {
+      try {
+        PersonalFileStat s = storageService.personalStat(path);
+        return new DavStat(s.dir(), s.size(), s.mtime());
+      } catch (BizException e) {
+        return null;
+      }
+    }
+    try {
+      Path abs = storageService.resolvePath(path);
+      return new DavStat(
+          Files.isDirectory(abs), Files.size(abs), Files.getLastModifiedTime(abs).toMillis());
+    } catch (BizException | IOException e) {
+      return null;
+    }
+  }
+
+  /** WebDAV 资源统一读流（personal 走 asuser，否则 NIO）。 */
+  private InputStream openRead(String path) {
+    if (storageService.personalOwner(path) != null) {
+      return storageService.openPersonalRead(path);
+    }
+    try {
+      return Files.newInputStream(storageService.resolveFile(path));
+    } catch (IOException e) {
+      throw new BizException("读取文件失败: " + path);
+    }
+  }
+
+  /** WebDAV 资源 stat 结果。 */
+  private record DavStat(boolean dir, long size, long mtime) {}
 }
