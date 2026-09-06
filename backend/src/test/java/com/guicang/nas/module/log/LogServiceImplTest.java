@@ -60,4 +60,18 @@ class LogServiceImplTest {
     assertThat(page.records()).hasSize(1);
     assertThat(page.records().get(0).message()).isEqualTo("startup ok");
   }
+
+  @Test
+  void 解析明文格式() throws Exception {
+    // 当前 logback 明文格式（%d %-5level [%thread] %logger - %msg）
+    Files.writeString(
+        tempDir.resolve("app.log"),
+        "2026-09-06 08:50:12.345 INFO  [main] com.guicang.nas.FileServiceImpl - 启动完成\n"
+            + "2026-09-06 08:50:13.001 ERROR [http-1] com.guicang.nas.AuthServiceImpl - 登录失败\n");
+    LogPage page = service.query(null, "登录", 1, 10);
+    assertThat(page.total()).isEqualTo(1);
+    assertThat(page.records().get(0).level()).isEqualTo("ERROR");
+    assertThat(page.records().get(0).logger()).isEqualTo("com.guicang.nas.AuthServiceImpl");
+    assertThat(page.records().get(0).message()).isEqualTo("登录失败");
+  }
 }

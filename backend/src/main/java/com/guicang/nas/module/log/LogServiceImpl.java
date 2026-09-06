@@ -11,23 +11,32 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-/** 系统日志查看服务实现：读取 logback 输出的结构化 JSON 日志文件。 */
+/** 系统日志查看服务实现：读取 logback 输出的滚动日志文件（明文或旧版 JSON）。 */
 @Service
 public class LogServiceImpl implements LogService {
 
   private static final Logger log = LoggerFactory.getLogger(LogServiceImpl.class);
   private static final Set<String> LEVELS = Set.of("DEBUG", "INFO", "WARN", "ERROR");
   private static final long MAX_LINES = 50_000;
+  /** logback 明文格式：%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] %logger{36} - %msg */
+  private static final Pattern PLAIN =
+      Pattern.compile(
+          "^(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3})\\s+(\\w+)\\s+\\[([^\\]]*)\\]\\s+(\\S.*?)\\s+-\\s+(.*)$");
 
   private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -130,8 +139,17 @@ public class LogServiceImpl implements LogService {
     }
   }
 
-  /** 解析一行 logback JSON 日志，失败返回 null。 */
+  /** 解析一行日志：优先按 logback 明文格式，其次兼容旧版 JSON。失败返回 null。 */
   private LogEntry parseLine(String line) {
+    Matcher m = PLAIN.matcher(line);
+    if (m.matches()) {
+      long millis = parseTimestamp(m.group(1));
+      String level = m.group(2).toUpperCase();
+      String thread = m.group(3);
+      String logger = m.group(4);
+      String message = m.group(5);
+      return new LogEntry(millis, level, logger, thread, message);
+    }
     try {
       JsonNode node = objectMapper.readTree(line);
       String ts = node.path("@timestamp").asText("");
@@ -154,8 +172,11 @@ public class LogServiceImpl implements LogService {
     try {
       return Instant.parse(ts).toEpochMilli();
     } catch (DateTimeParseException e) {
+      // 本地时区明文格式（logback）：yyyy-MM-dd HH:mm:ss.SSS（含带 T 的 ISO 本地时间）
       try {
-        return Instant.parse(ts.replace(" ", "T")).toEpochMilli();
+        String t = ts.replace(' ', 'T');
+        LocalDateTime ldt = LocalDateTime.parse(t, DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+        return ldt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
       } catch (DateTimeParseException e2) {
         return 0L;
       }
