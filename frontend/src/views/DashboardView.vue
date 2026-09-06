@@ -81,14 +81,30 @@ function renderTrend(points: SeriesPoint[]): void {
 /** 渲染磁盘占用环形图。 */
 function renderDisk(): void {
   const s = summary.value;
-  if (!s) return;
+  if (!s) {
+    return;
+  }
+  const used = Math.round(s.diskUsedPercent);
   setDiskOption({
     tooltip: { trigger: "item", formatter: "{b}: {c}%" },
+    // 居中清晰显示已用/可用，避免小图上分片标签重叠/重影
+    title: {
+      text: `已用 ${used}%`,
+      subtext: `可用 ${100 - used}%`,
+      left: "center",
+      top: "42%",
+      textAlign: "center",
+      textStyle: { fontSize: 17, fontWeight: 600, color: "#eaf6ff" },
+      subtextStyle: { fontSize: 12, color: "#8fb6dd" },
+    },
     series: [
       {
         type: "pie",
-        radius: ["55%", "75%"],
-        label: { formatter: "{b}: {c}%" },
+        radius: ["54%", "74%"],
+        center: ["50%", "50%"],
+        avoidLabelOverlap: true,
+        label: { show: false },
+        labelLine: { show: false },
         data: [
           { name: "已用", value: s.diskUsedPercent },
           { name: "可用", value: 100 - s.diskUsedPercent },
