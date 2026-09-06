@@ -655,6 +655,8 @@ const previewEntry = ref<FileEntry | null>(null);
 const previewMode = ref<"view" | "edit">("view");
 const previewText = ref("");
 const editingText = ref("");
+/** 预览视频元素引用（关闭时暂停，避免关掉后仍有声音）。 */
+const videoRef = ref<HTMLVideoElement | null>(null);
 
 /** 打开预览抽屉（文档读取内容）。 */
 async function openPreview(entry: FileEntry): Promise<void> {
@@ -665,6 +667,16 @@ async function openPreview(entry: FileEntry): Promise<void> {
     previewText.value = await readText(entry.path);
     editingText.value = previewText.value;
   }
+}
+
+/** 关闭预览：暂停视频并清空引用，避免关闭后声音继续 / 下次残留。 */
+function onPreviewClosed(): void {
+  videoRef.value?.pause();
+  videoRef.value?.removeAttribute("src");
+  videoRef.value?.load();
+  videoRef.value = null;
+  previewEntry.value = null;
+  previewMode.value = "view";
 }
 
 const renderedMarkdown = computed(() => md.render(previewText.value));
@@ -1100,11 +1112,16 @@ onMounted(() => {
     </main>
 
     <!-- 预览抽屉 -->
-    <el-drawer
+    <!-- 预览弹窗（居中，关闭即销毁，避免视频残响/贴边） -->
+    <el-dialog
       v-model="previewOpen"
       :title="previewEntry?.name"
-      size="60%"
-      class="file-manager__drawer"
+      width="min(920px, 92%)"
+      center
+      destroy-on-close
+      append-to-body
+      class="file-manager__preview-dialog"
+      @closed="onPreviewClosed"
     >
       <template v-if="previewEntry">
         <div
@@ -1113,14 +1130,15 @@ onMounted(() => {
         >
           <img
             :src="streamUrl(previewEntry.path)"
-            style="max-width: 100%; border-radius: 8px"
+            style="max-width: 100%; max-height: 70vh; border-radius: 8px"
           />
         </div>
         <video
           v-else-if="previewEntry.kind === 'video'"
+          ref="videoRef"
           :src="streamUrl(previewEntry.path)"
           controls
-          style="width: 100%; border-radius: 8px"
+          style="width: 100%; max-height: 70vh; border-radius: 8px"
         />
         <div v-else-if="previewEntry.kind === 'note'">
           <div class="file-manager__preview-toolbar">
@@ -1160,7 +1178,7 @@ onMounted(() => {
         </div>
         <el-empty v-else description="该类型暂不支持预览，可下载查看" />
       </template>
-    </el-drawer>
+    </el-dialog>
 
     <!-- 新建目录 -->
     <el-dialog v-model="mkdirDialog" title="新建目录" width="400px">
@@ -1826,8 +1844,8 @@ onMounted(() => {
     flex-wrap: wrap;
   }
 
-  /* 预览抽屉在移动端近全宽 */
-  .file-manager__drawer {
+  /* 预览弹窗在移动端近全宽 */
+  .file-manager__preview-dialog {
     width: 94% !important;
   }
 }
