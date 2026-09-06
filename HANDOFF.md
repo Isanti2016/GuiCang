@@ -5,7 +5,7 @@
 ## 一句话状态
 **手册全部实施步骤（0.4–8.2）已实现并提交推送**：阶段 0–5 功能全完成，阶段 6 部署配置就绪，阶段 7 测试覆盖（后端 80.8% + 前端 11 冒烟/权限测试）+ 文档，阶段 8 upgrade.sh + 压测基线。最近一轮新增小说阅读器（TXT/EPUB 识别 + 章节阅读 + 进度记忆）与 WebDAV 防火墙修复，并补齐 dav/favorite/notification/share/reader 测试（后端 225 测试 / 前端 23 测试全绿）。**正式环境已部署（2026-09-01）：宿主 systemd 部署**——后端由 systemd 托管（guicang-svc 非 root 身份，开机自启+崩溃自恢复，helper 认证），生产前端由 Nginx 托管于 **8090 端口**（80 保留给 Nextcloud）。Samba 共享（nas-shared/nas-media/personal-admin）已上线。仍可选做：SQLite vs PG 正式对比压测、多设备验收。
 
-**私人空间与数据隔离（docs/私人空间与数据隔离方案.md）**：阶段一已提交（2026-09-04，7 提交）：我的空间直达接口、personal 根非 admin 只见本人目录、收藏/分享越权补全、Samba/WebDAV 组写权限收口（ensureGroupWritable + dir-permissions 2770）、前端「我的空间」入口与未初始化空态。阶段二进展：第 0 步 NFS 移除 personal 导出（2026-09-04 已在生产 /etc/exports 生效，备份 /etc/exports.bak-20260904200145 可回滚）；helper 新增 asuser 子命令（setpriv 切身份 + 白名单 fsop + 路径防逃逸，已原型验证 + 31 项 helper 测试）；dir-permissions 支持 --personal-mode 0700、新增 migrate-personal-ownership.sh 属主迁移脚本（dry-run 就绪）。**待办（后端 asuser 路由 + 0700 生产切换，需先完成存储层路由才能不破坏运行系统）**。
+**私人空间与数据隔离（docs/私人空间与数据隔离方案.md）**：阶段一已提交（我的空间入口、personal 根隔离、收藏/分享越权补全、Samba 组写收口）。**阶段二系统级强隔离已于 2026-09-05 在生产上线**：① NFS 移除 personal 导出（LAN 暴露关闭）；② helper `asuser` 子命令（setpriv 以用户完整组集切身份 + 白名单 fsop + 路径防逃逸）；③ 后端 StorageService 对 personal/<owner> 全路由到 asuser（含流式下载/缩略图/媒体/zip/哈希/分片/WebDAV/转码读路径适配）；④ admin 访问走同一机制；⑤ personal/<user> 已收紧为 **0700 user:user**（属主迁移 + 权限快照回滚预案）。**HTTP 端到端验证通过**（my-space/列表/上传/流式下载/Range 206/readText/删除，0700 下全走 asuser），并验证后端 guicang-svc 直读 0700 personal 被拒（隔离生效）。生产前置条件：用户须在 nasusers 组（admin 已 usermod -aG）、/home/wb 已加 nasusers 穿越 ACL。已知限制：同步/自动整理若把 personal 配为同步源在 0700 下不可用（管理端非常规配置）；WebDAV personal GET/PUT 待真实账号客户端验证。回滚：权限/属主快照 + 旧 helper 备份 + systemd 单元备份。
 
 ## 项目与目标
 - GuiCang（归藏）家庭 NAS 管理系统。仓库：https://github.com/Isanti2016/GuiCang
