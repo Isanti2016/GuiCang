@@ -11,7 +11,6 @@ import com.guicang.nas.module.file.FileIndexMapper;
 import com.guicang.nas.module.monitor.MetricsService;
 import com.guicang.nas.module.user.SysUser;
 import com.guicang.nas.module.user.SysUserMapper;
-import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.stereotype.Service;
@@ -115,10 +114,12 @@ public class DashboardServiceImpl implements DashboardService {
    * @return 类型码 → 数量
    */
   private Map<String, Long> countByKind() {
-    Map<String, Long> counts =
-        new EnumMap<>(Kind.class)
-            .entrySet().stream()
-                .collect(java.util.stream.Collectors.toMap(e -> e.getKey().code, e -> 0L));
+    // 先按枚举预置 0 值，保证四类键始终存在；数据库中出现的未知类型统一归入 other，
+    // 避免 fileTotal 被未识别类型撑大而四个已知分类加起来对不上。
+    Map<String, Long> counts = new java.util.LinkedHashMap<>();
+    for (Kind kind : Kind.values()) {
+      counts.put(kind.code, 0L);
+    }
     fileIndexMapper
         .selectMaps(
             new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<FileIndex>()
@@ -126,10 +127,12 @@ public class DashboardServiceImpl implements DashboardService {
                 .groupBy("kind"))
         .forEach(
             row -> {
-              String kind = String.valueOf(row.get("kind"));
+              String code =
+                  row.get("kind") == null ? Kind.OTHER.code : String.valueOf(row.get("kind"));
               Object cnt = row.get("cnt");
               long value = cnt instanceof Number n ? n.longValue() : 0L;
-              counts.merge(kind, value, Long::sum);
+              String bucket = counts.containsKey(code) ? code : Kind.OTHER.code;
+              counts.merge(bucket, value, Long::sum);
             });
     return counts;
   }
@@ -138,7 +141,8 @@ public class DashboardServiceImpl implements DashboardService {
     DIR("dir"),
     IMAGE("image"),
     VIDEO("video"),
-    NOTE("note");
+    NOTE("note"),
+    OTHER("other");
 
     final String code;
 
